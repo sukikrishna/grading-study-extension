@@ -267,7 +267,13 @@ function expandGradeGroup() {
     if (!GRADE_GROUP_PATTERN.test(cleanDesc(row.querySelector(RUBRIC_DESC)?.innerText ?? row.innerText))) continue;
     const button = row.querySelector('[aria-label^="Expand rubric item group"]');
     gradeGroupExpandedFor = ctx.path;
-    if (button) { button.click(); cache.rubric = null; }
+    if (button) {
+      button.click(); cache.rubric = null;
+      // Gradescope scrolls the expanded group into view, which pushes the widget and the verdict
+      // items above the fold; scroll the rubric column back to the top.
+      const column = query(AI_WIDGET.mount);
+      if (column) setTimeout(() => { column.scrollTop = 0; }, 350);
+    }
     return;
   }
 }
