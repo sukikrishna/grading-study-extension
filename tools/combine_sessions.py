@@ -34,7 +34,9 @@ def write_csv(path, rows):
     with open(path, "w", newline="", encoding="utf-8") as f:
         if not rows:
             return
-        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        # Sessions exported by different extension versions can have different columns.
+        fieldnames = list(dict.fromkeys(k for row in rows for k in row.keys()))
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
 
