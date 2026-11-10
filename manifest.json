@@ -1,15 +1,39 @@
 {
   "manifest_version": 3,
   "name": "Grading Study Logger",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Automatically logs Gradescope grading interactions and records the screen for a grading study.",
   "minimum_chrome_version": "116",
-  "permissions": ["storage", "unlimitedStorage", "idle", "downloads"],
-  "background": { "service_worker": "background.js" },
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "idle",
+    "downloads"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "content_scripts": [
     {
-      "matches": ["https://*.gradescope.com/*"],
-      "js": ["config.js", "content.js"],
+      "matches": [
+        "https://*.gradescope.com/*"
+      ],
+      "js": [
+        "config.js",
+        "early.js"
+      ],
+      "css": [
+        "hide-ai.css"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://*.gradescope.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ],

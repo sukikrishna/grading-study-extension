@@ -41,13 +41,37 @@ const RUBRIC_VERDICTS = [
   ["ai_correct", /comments are correct|score (and comments )?(is|are) correct|CONFIRMED/i]
 ];
 
-// AI-use buttons on the study bar: what the grader did with the AI-generated feedback/grade for
-// this answer. One must be chosen (or Skip pressed) before moving to another answer.
-const USAGE_OPTIONS = [
-  ["kept", "Kept as-is"],
-  ["edited", "Edited it"],
-  ["not_used", "Didn't use"]
-];
+// AI feedback widget (replaces the Kept / Edited / Didn't-use self-report). On study-course grading
+// pages Gradescope's own "Autograder Results" block is hidden and a collapsed widget above the
+// rubric shows only the current question's AI section. Opening it is logged as "seen"; time open,
+// time on screen and scrolling inside it are logged as dwell. AI use is derived in summary.js
+// from the TF's rubric verdict, the Final Grade band and the comment text.
+const AI_WIDGET = {
+  enabled: true,
+  hideGradescopeBlock: true,   // hide Gradescope's Autograder Results block (restored automatically if the widget fails)
+  expandGradeGroup: true,      // open the collapsed "Final Grade" rubric group on load so the applied band is readable
+  mount: ".submissionGraderSidebar--rubricAndAdjustment", // where the widget is inserted (top of the rubric column)
+  toggleSelector: 'button[aria-label="View autograder results"]',
+  sectionWaitMs: 6000
+};
+// Gradescope question ID -> AI section ID(s) in the autograder output. The autograder numbers
+// sections by PDF problem (2.1), Gradescope by outline (Q3.1), so they do not match by name.
+// Fill this per assignment; questions not listed fall back to matching titles by shared words,
+// and finally to showing every section. The match path is logged (ai_match) and shown by the
+// popup's "Check current page". PSET 2 (Short Answers Autograder Version), course 1422555:
+const AI_SECTION_MAP = {
+  "77257845": ["1"],      // 2: First page (name, collaborators, late day info)
+  "77257847": ["2.1"],    // 3.1: Show reduction
+  "77257848": ["2.2"],    // 3.2: Justify time complexity
+  "77257849": ["2.3"],    // 3.3: (extra credit) Reduction with basic operations
+  "77257850": ["3"],      // 4: Composition of Reductions
+  "77257852": ["4.1"],    // 5.1: Fix errors
+  "77257853": ["4.2"]     // 5.2: Rotate on size-augmented trees
+};
+// The rubric group whose items are the final grade bands (R+, R, R-, L, N). The applied item in
+// this group is logged as tf_band and compared with the AI's band from the section header.
+const GRADE_GROUP_PATTERN = /final grade/i;
+// Derived AI-use categories (answers.csv ai_use) are not_seen, kept, edited and seen_only; see USAGE_KEYS in summary.js.
 
 // Optional page regions for finer attention measures. Selectors can be set from the popup's
 // "Calibrate page regions" panel; overrides are saved in chrome.storage.local under "selectors".

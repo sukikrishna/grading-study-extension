@@ -1,0 +1,8 @@
+/* Hides Gradescope's own Autograder Results block (toggle button + body) on study-course pages,
+   where the study widget in content.js shows the current question's AI section instead.
+   early.js adds .gs-study-ai-hide at document_start; content.js adds .gs-study-ai-fallback if the
+   widget cannot be built, which restores the block so the AI arm never loses its AI feedback. */
+html.gs-study-ai-hide:not(.gs-study-ai-fallback) .autograderResultsContainer--body,
+html.gs-study-ai-hide:not(.gs-study-ai-fallback) button[aria-label="View autograder results"] {
+  display: none !important;
+}

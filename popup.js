@@ -96,9 +96,12 @@ $("probe").addEventListener("click", async () => {
     const result = await activeTabMessage({ kind: "probe" });
     const parts = Object.entries(result.regions).map(([region, { selector, matches, chars }]) =>
       `${REGIONS[region].label}: ${!selector ? "not set" : matches < 0 ? "invalid selector" : matches ? `found ${matches} (${chars} chars)` : "not found"}`);
-    const rubric = result.rubric.map((i) => `[${i.applied === null ? "state unreadable" : i.applied ? "APPLIED" : "off"}] ${i.points ?? ""} ${i.text} → ${i.category ?? "no verdict category"}`);
+    const rubric = result.rubric.map((i) => `[${i.applied === null ? "state unreadable" : i.applied ? "APPLIED" : "off"}] ${i.key ? `(${i.key}) ` : ""}${i.points ?? ""} ${i.group ? `${i.group} › ` : ""}${i.text} → ${i.band ? `band ${i.band}` : i.category ?? "no verdict category"}`);
+    const w = result.widget ?? {};
     parts.unshift(`Question: ${result.question ? `${result.question.number}: ${result.question.title}` : "title not found"}`,
-      `Autograder Results: ${result.aiResults}`, `AI sections: ${result.sections.length ? result.sections.join(", ") : "none found (expand Autograder Results)"}`);
+      `AI sections on page: ${result.sections.length ? result.sections.join(", ") : "none found"}`,
+      `AI widget: ${w.state ?? "none"}${w.match ? ` · match ${w.match}` : ""}${w.sections?.length ? ` · showing ${w.sections.join(", ")}` : ""}${w.aiBand ? ` · AI band ${w.aiBand}` : ""} · ${w.open ? "open" : "closed"}, opened ${w.opens ?? 0}×`,
+      `Gradescope's Autograder Results block: ${result.aiResults}`);
     const { contentError } = await chrome.storage.local.get("contentError");
     parts.unshift(`Extension ${chrome.runtime.getManifest().version} · page script ${result.version} · study bar ${result.barShown ? "showing" : "NOT showing"}`,
       result.course ? `Course ${result.course}: ${result.studyCourse ? "study course" : `not a study course (study runs on ${STUDY_COURSE_IDS.join(", ")})`}` : "Not on a course page");

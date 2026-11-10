@@ -1,12 +1,24 @@
-// Runs on Gradescope grading pages. Shows the study bar (recording state, per-answer timer, AI-use
-// buttons, Skip, Pause, End) and, while a session is active, records what the study's measures
-// need (see README "Data collected"). An "answer" is one student's submission for one question;
-// each has its own Gradescope URL and is the unit every measure is recorded for.
+// Runs on Gradescope grading pages. Shows the study bar (recording state, per-answer timer, Skip,
+// Pause, End) and the AI feedback widget, and, while a session is active, records what the study's
+// measures need (see README "Data collected"). An "answer" is one student's submission for one
+// question; each has its own Gradescope URL and is the unit every measure is recorded for.
+//
+// AI use is not self-reported. Gradescope's own "Autograder Results" block is hidden (hide-ai.css)
+// and a collapsed widget above the rubric shows only this question's AI section. Opening it is
+// "seen"; time open, time on screen and scrolling inside it are dwell. The TF's rubric verdict
+// (CONFIRMED / NOT CONFIRMED), the applied Final Grade band and the comment text are read from the
+// page, and summary.js derives kept / edited / not_seen from them.
 const EDITABLE = "textarea, [contenteditable=''], [contenteditable='true']";
 const NAV_TEXT = /^(next|previous)( ungraded)?$/i;
 const APPLIED_CLASS = /(--applied|is-applied|\bapplied\b|\bselected\b|\bchecked\b|is-active)/i;
 const POINTS = /([+-]?\s?\d+(?:\.\d+)?)\s*(?:Points|pts)\b/i;
 const ATTENTION_IDLE_MS = 120_000;
+const RUBRIC_ITEM = ".rubricItem";
+const RUBRIC_GROUP_ITEMS = ".rubricItemGroup--rubricItems";
+const RUBRIC_GROUP_ROW = ".rubricItemGroup";
+const RUBRIC_DESC = ".rubricField-description";
+const RUBRIC_POINTS = ".rubricField-points";
+const RUBRIC_KEY = ".rubricItem--key";
 let status = { active: false, paused: false, recording: false, graderId: "" };
 let selectors = { ...DEFAULT_SELECTORS };
 let ctx = parseContext();
@@ -23,15 +35,14 @@ let cache = {};
 let picking = null;
 let toggles = {};        // answer key -> { category: on/off } replayed from clicks when the page state is unreadable
 // Per-answer study state, shared across tabs and page loads through chrome.storage.local.
-let answers = {};        // answer key -> { usage, skipped }
+let answers = {};        // answer key -> { skipped }
 let entryMs = {};        // answer key -> active ms on that answer (shown on the bar)
-let pending = [];        // answers left without an AI-use answer by a route the bar couldn't block
 let lastEntry = null;    // the answer most recently open
-let leaving = false;     // set when the bar itself sends the grader on, so the leave guard stays quiet
+let leaving = false;     // set when the bar itself sends the grader on
 
 const inStudyCourse = () => Boolean(ctx.ids.course) && isStudyCourse(ctx.ids.course);
 const logging = () => status.active && !status.paused && inStudyCourse();
-function freshAttention() { return { aiVisibleMs: 0, commentFocusMs: 0, scrollPx: 0, hoverMs: {}, sectionHoverMs: {} }; }
+function freshAttention() { return { aiVisibleMs: 0, aiOpenMs: 0, aiScrollPx: 0, commentFocusMs: 0, scrollPx: 0, hoverMs: {}, sectionHoverMs: {} }; }
 
 function send(type, data = {}) {
   if (!logging()) return;
@@ -67,6 +78,8 @@ function inViewport(el) {
   const r = el.getBoundingClientRect();
   return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
 }
+// The real target of an event, also inside the bar's and the widget's shadow roots.
+const targetOf = (e) => (e.composedPath ? e.composedPath()[0] : e.target);
 // Re-computes a page reading at most every 2 s per page, so the 1 s loop stays cheap.
 function cached(name, compute) {
   const now = performance.now(), hit = cache[name];
@@ -77,7 +90,7 @@ function cached(name, compute) {
 }
 function* textNodes() {
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
-    acceptNode: (n) => (barHost.contains(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
+    acceptNode: (n) => (barHost.contains(n) || widgetHost.contains(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
   });
   for (let node = walker.nextNode(); node; node = walker.nextNode()) yield node;
 }
@@ -94,12 +107,14 @@ function questionInfo() {
     return null;
   });
 }
+// The autograder's sections in Gradescope's (hidden) Autograder Results block. Each is one
+// <li class="testCase"> whose header reads "<id> — <band> — <title> (<score>/<max>)".
 function aiSections() {
   return cached("sections", () => {
     const found = [];
     for (const el of document.querySelectorAll("div, section, article, li, details, tr")) {
       const head = el.firstElementChild;
-      if (!head || head.childElementCount > 10 || barHost.contains(el)) continue;
+      if (!head || head.childElementCount > 10 || barHost.contains(el) || widgetHost.contains(el)) continue;
       const text = head.textContent;
       if (text.length > 200) continue;
       const m = text.match(AI_SECTION_PATTERN);
@@ -128,18 +143,28 @@ function aiResultsBlock() {
     return null;
   });
 }
+// Where the AI feedback is on screen: the open widget, or (fallback / no widget) Gradescope's block.
 function aiPanels() {
   const custom = query(selectors.ai_panel);
   if (custom) return [custom];
+  if (widget.state === "ready") return widget.open && widget.body ? [widget.body] : [];
   const sections = aiSections();
   if (sections.length) return sections.map((s) => s.el);
   const block = aiResultsBlock();
   return block ? [block] : [];
 }
 function inAi(el) { return aiPanels().some((panel) => panel.contains(el)); }
-function sectionOf(el) { return aiSections().find((s) => s.el.contains(el))?.id ?? null; }
-function aiText() { return aiPanels().map((el) => el.innerText.trim()).join("\n\n"); }
-const aiExpanded = () => aiPanels().some((el) => el.innerText.trim().length > 60);
+function sectionOf(el) {
+  const own = el.closest?.("[data-section]");
+  if (own) return own.dataset.section;
+  return aiSections().find((s) => s.el.contains(el))?.id ?? null;
+}
+// The AI text the grader can see: the widget's sections, or the expanded Gradescope block.
+function aiText() {
+  if (widget.state === "ready") return widget.sections.map((s) => s.el.innerText.trim()).join("\n\n");
+  return aiPanels().map((el) => el.innerText.trim()).join("\n\n");
+}
+const aiExpanded = () => (widget.state === "ready" ? widget.open : aiPanels().some((el) => el.innerText.trim().length > 60));
 
 function regionOf(node) {
   const el = node instanceof Element ? node : node?.parentElement;
@@ -154,6 +179,7 @@ function regionOf(node) {
 // ---- Rubric ----------------------------------------------------------------------------------
 
 const verdictCategory = (text) => RUBRIC_VERDICTS.find(([, pattern]) => pattern.test(text))?.[0] ?? null;
+const cleanDesc = (text) => (text ?? "").replace(/^\s*Grading comment:\s*/i, "").replace(/\s+/g, " ").trim();
 // true / false from aria state or an "applied" class on the element or its descendants; null if unreadable.
 function appliedState(el) {
   const nodes = [el, ...el.querySelectorAll("[aria-pressed], [aria-checked], [aria-selected], [class]")];
@@ -168,11 +194,20 @@ function appliedState(el) {
   if (nodes.some((node) => APPLIED_CLASS.test(node.className?.baseVal ?? node.className ?? ""))) return true;
   return sawAria ? false : null;
 }
-// Every rubric item on the page with its text, points, verdict category and applied state.
+// The title of the rubric group an item belongs to ("Final Grade"), or null for top-level items.
+// Gradescope renders a group as a .rubricItemGroup row followed by a .rubricItemGroup--rubricItems list.
+function groupOf(el) {
+  const wrap = el.closest(RUBRIC_GROUP_ITEMS);
+  if (!wrap) return null;
+  let row = wrap.previousElementSibling;
+  if (!row?.matches?.(RUBRIC_GROUP_ROW)) row = wrap.parentElement?.querySelector(RUBRIC_GROUP_ROW) ?? null;
+  return row ? cleanDesc(row.querySelector(RUBRIC_DESC)?.innerText ?? row.innerText) : null;
+}
+// Every rubric item on the page (top-level and inside groups) with its text, points, key, group,
+// verdict category, grade band and applied state.
 function rubricItems() {
   return cached("rubric", () => {
-    let items = [];
-    try { items = [...document.querySelectorAll("[class*='rubricItem' i]:not([class*='rubricItem' i] *)")]; } catch { /* old selector engine */ }
+    let items = [...document.querySelectorAll(RUBRIC_ITEM)];
     if (!items.length) {
       // Fallback: climb from each verdict-text node to a container that holds the item's points.
       for (const node of textNodes()) {
@@ -183,8 +218,13 @@ function rubricItems() {
       }
     }
     return items.map((el) => {
-      const text = el.innerText.trim().replace(/\s+/g, " ").slice(0, 200);
-      return { el, text, points: text.match(POINTS)?.[1].replace(/\s/g, "") ?? null, category: verdictCategory(text), applied: appliedState(el) };
+      const raw = el.innerText.trim().replace(/\s+/g, " ").slice(0, 200);
+      const desc = cleanDesc(el.querySelector(RUBRIC_DESC)?.innerText) || raw;
+      const points = el.querySelector(RUBRIC_POINTS)?.innerText.trim() || raw.match(POINTS)?.[1].replace(/\s/g, "") || null;
+      const key = el.querySelector(RUBRIC_KEY)?.innerText.trim() || null;
+      const group = groupOf(el);
+      const isBand = Boolean(group && GRADE_GROUP_PATTERN.test(group));
+      return { el, text: raw, desc, points, key, group, band: isBand ? desc : null, category: isBand ? null : verdictCategory(desc), applied: appliedState(el) };
     });
   });
 }
@@ -192,7 +232,7 @@ function rubricState() {
   const items = rubricItems();
   const readable = items.some((i) => i.applied !== null);
   const applied = readable ? items.filter((i) => i.applied) : [];
-  return { readable, applied: applied.map(({ text, points, category }) => ({ text, points, category })) };
+  return { readable, applied: applied.map(({ text, desc, points, key, group, band, category }) => ({ text, desc, points, key, group, band, category })) };
 }
 function currentVerdict() {
   const state = rubricState();
@@ -201,25 +241,42 @@ function currentVerdict() {
     : Object.entries(toggles[ctx.key] ?? {}).filter(([, on]) => on).map(([category]) => category);
   return RUBRIC_VERDICTS.map(([category]) => category).find((c) => categories.includes(c)) ?? "none";
 }
+// The rubric item an element belongs to, or null. Only real rubric items count (no climbing
+// through the whole rubric panel, which contains the verdict texts too).
 function rubricItemOf(el) {
-  for (let node = el, depth = 0; node && depth < 6; node = node.parentElement, depth++) {
-    const text = node.textContent ?? "";
-    if (text.length > 400) break;
-    const category = verdictCategory(text);
-    if (category) return { category, text: text.trim().replace(/\s+/g, " ").slice(0, 200) };
-  }
-  return null;
+  const item = el.closest?.(RUBRIC_ITEM);
+  if (!item) return null;
+  const info = rubricItems().find((i) => i.el === item);
+  if (!info) return null;
+  return { category: info.category, text: info.desc, band: info.band, group: info.group, itemKey: info.key };
+}
+function rubricItemForKey(pressed) {
+  const k = pressed.toLowerCase();
+  return rubricItems().find((i) => i.key && i.key.toLowerCase() === k) ?? null;
 }
 function afterRubricChange() {
   cache.rubric = null;
   setTimeout(() => { cache.rubric = null; snapshot("rubric"); renderBar(); }, 400);
+}
+// Opens the collapsed Final Grade group once per page so the applied band is on the page (and
+// readable). The synthetic click is not logged as the grader's.
+let gradeGroupExpandedFor = null;
+function expandGradeGroup() {
+  if (!AI_WIDGET.expandGradeGroup || gradeGroupExpandedFor === ctx.path) return;
+  for (const row of document.querySelectorAll(RUBRIC_GROUP_ROW)) {
+    if (!GRADE_GROUP_PATTERN.test(cleanDesc(row.querySelector(RUBRIC_DESC)?.innerText ?? row.innerText))) continue;
+    const button = row.querySelector('[aria-label^="Expand rubric item group"]');
+    gradeGroupExpandedFor = ctx.path;
+    if (button) { button.click(); cache.rubric = null; }
+    return;
+  }
 }
 
 // ---- Comment snapshot ------------------------------------------------------------------------
 
 function commentText() {
   return [...document.querySelectorAll(EDITABLE)]
-    .filter((el) => !inAi(el) && !barHost.contains(el))
+    .filter((el) => !inAi(el) && !barHost.contains(el) && !widgetHost.contains(el))
     .map((el) => ("value" in el ? el.value : el.innerText).trim())
     .filter(Boolean).join("\n\n");
 }
@@ -249,30 +306,15 @@ function snapshot(reason) {
   send("comment_snapshot", { reason, rubric, commentChars: comment.length, aiChars: ai.length, aiOverlap: overlap(comment, ai), commentText: comment, aiText: ai });
 }
 
-// ---- Answers: AI use, skip, and the move-on guard -------------------------------------------
+// ---- Answers and Skip ------------------------------------------------------------------------
 
-const isDone = (key) => Boolean(answers[key]?.usage || answers[key]?.skipped);
-const canLeave = () => !logging() || !ctx.key || (isDone(ctx.key) && !pending.length);
-function saveAnswers() { chrome.storage.local.set({ studyAnswers: { answers, pending, lastEntry } }).catch(() => {}); }
-// Called whenever the open answer may have changed. An answer left without an AI-use choice
-// (e.g. through a keyboard shortcut) is queued so the bar asks about it on the next page.
+function saveAnswers() { chrome.storage.local.set({ studyAnswers: { answers, lastEntry } }).catch(() => {}); }
+// Called whenever the open answer may have changed.
 function enterEntry() {
   if (!logging() || lastEntry === ctx.key) return;
-  if (lastEntry && !isDone(lastEntry) && !pending.includes(lastEntry)) {
-    pending.push(lastEntry);
-    send("answer_missed", { missedKey: lastEntry });
-  }
-  if (ctx.key && answers[ctx.key]?.skipped) answers[ctx.key].skipped = false; // back to a skipped answer: it needs an answer now
+  if (ctx.key && answers[ctx.key]?.skipped) answers[ctx.key].skipped = false; // back to a skipped answer
   lastEntry = ctx.key;
   saveAnswers();
-  renderBar();
-}
-function setUsage(key, value, late = false) {
-  answers[key] = { ...answers[key], usage: answers[key]?.usage === value && !late ? null : value, skipped: false };
-  pending = pending.filter((k) => k !== key);
-  saveAnswers();
-  send("ai_use", { key, value: answers[key].usage, ...(late ? { late: true } : {}) });
-  hideMessage();
   renderBar();
 }
 function findNextControl() {
@@ -285,32 +327,26 @@ function skip() {
   saveAnswers();
   flushAttention(); snapshot("skip");
   send("skip");
-  const next = findNextControl();
-  if (next) { leaving = true; next.click(); setTimeout(() => { leaving = false; }, 3000); }
-  else showMessage("Skipped. Open another student or question to continue; come back to this one later.");
+  const next = findNextControl(), from = location.pathname;
+  if (next) {
+    leaving = true; next.click();
+    setTimeout(() => {
+      leaving = false;
+      if (location.pathname === from) showMessage("Skipped, but Gradescope has no other ungraded answer for this question. Pick another question from the dropdown or the question list.");
+    }, 3000);
+  } else showMessage("Skipped. Open another student or question to continue; come back to this one later.");
   renderBar();
 }
-function blockedMessage() {
-  return pending.length
-    ? "First answer the AI-use question for the earlier answer shown below."
-    : "Choose how you used the AI for this answer, or press Skip, before moving on.";
-}
-// Chrome's own "Leave site?" prompt for any other way off the page while the answer is open.
-addEventListener("beforeunload", (e) => {
-  if (leaving || canLeave()) return;
-  send("leave_prompt");
-  e.preventDefault();
-  e.returnValue = "";
-});
 
 // ---- Attention and navigation ----------------------------------------------------------------
 
 const round = (obj) => Object.fromEntries(Object.entries(obj).map(([k, ms]) => [k, Math.round(ms)]));
 function flushAttention() {
-  const { aiVisibleMs, commentFocusMs, scrollPx, hoverMs, sectionHoverMs } = attention;
-  if (aiVisibleMs || commentFocusMs || scrollPx || Object.keys(hoverMs).length) {
+  const { aiVisibleMs, aiOpenMs, aiScrollPx, commentFocusMs, scrollPx, hoverMs, sectionHoverMs } = attention;
+  if (aiVisibleMs || aiOpenMs || aiScrollPx || commentFocusMs || scrollPx || Object.keys(hoverMs).length) {
     send("attention", {
-      aiVisibleMs: Math.round(aiVisibleMs), commentFocusMs: Math.round(commentFocusMs), scrollPx: Math.round(scrollPx),
+      aiVisibleMs: Math.round(aiVisibleMs), aiOpenMs: Math.round(aiOpenMs), aiScrollPx: Math.round(aiScrollPx),
+      commentFocusMs: Math.round(commentFocusMs), scrollPx: Math.round(scrollPx),
       hoverMs: round(hoverMs), sectionHoverMs: round(sectionHoverMs)
     });
   }
@@ -326,6 +362,7 @@ function announce() {
 }
 function checkUrl() {
   if (location.pathname === ctx.path) return;
+  closeWidget("navigate");
   flushAttention();
   const next = parseContext();
   // Leaving the study course within the page: close the open answer before logging goes quiet.
@@ -333,6 +370,7 @@ function checkUrl() {
   ctx = next; lastSnapshot = ""; cache = {};
   if (document.visibilityState === "visible") { send("page_context", { ids: ctx.ids, path: ctx.path }); enterEntry(); }
   renderBar();
+  ensureWidget();
 }
 
 // Once a second: time the open answer, note the question and AI feedback, refresh the bar.
@@ -342,11 +380,15 @@ function tick() {
   const now = performance.now(), dt = Math.min(now - lastTick, 2000);
   lastTick = now;
   if (document.visibilityState !== "visible") return;
+  // Reading the student's PDF happens inside Chrome's PDF viewer, whose mouse and scroll events
+  // never reach this page. While that viewer has focus, count the grader as active.
+  if (document.hasFocus() && /^(EMBED|IFRAME|OBJECT)$/.test(document.activeElement?.tagName ?? "")) lastInput = now;
   if (logging() && ctx.key && now - lastInput <= ATTENTION_IDLE_MS) {
     entryMs[ctx.key] = (entryMs[ctx.key] ?? 0) + dt;
     if (now - entrySaveAt > 5000) { entrySaveAt = now; chrome.storage.local.set({ studyEntryMs: entryMs }).catch(() => {}); }
   }
   renderBar();
+  if (ctx.key && onCoursePage()) { ensureWidget(); expandGradeGroup(); }
   if (!logging() || !ctx.key) return;
   const question = questionInfo();
   if (question && questionSentKey !== ctx.key) { questionSentKey = ctx.key; send("question_info", question); }
@@ -356,6 +398,7 @@ function tick() {
     send("ai_feedback_present", { aiChars: aiText().length, sections: sections.map(({ id, mark, title, score, max, needsReview }) => ({ id, mark, title, score, max, needsReview })) });
     snapshot("ai_loaded");
   }
+  if (widget.open) attention.aiOpenMs += dt;
   if (now - lastInput > ATTENTION_IDLE_MS) return;
   if (aiExpanded() && aiPanels().some(inViewport)) attention.aiVisibleMs += dt;
   if (hover.region) attention.hoverMs[hover.region] = (attention.hoverMs[hover.region] ?? 0) + dt;
@@ -378,13 +421,15 @@ document.addEventListener("visibilitychange", () => {
   } else announce();
 });
 addEventListener("pagehide", () => {
+  closeWidget("pagehide");
   flushAttention(); snapshot("pagehide"); send("visibility", { visible: false });
   chrome.storage.local.set({ studyEntryMs: entryMs }).catch(() => {});
 });
 
 document.addEventListener("mouseover", (e) => {
-  const region = regionOf(e.target);
-  hover = { region, section: region === "ai_panel" ? sectionOf(e.target) : null };
+  const target = targetOf(e);
+  const region = regionOf(target);
+  hover = { region, section: region === "ai_panel" ? sectionOf(target) : null };
 }, true);
 document.addEventListener("mouseout", (e) => { if (!e.relatedTarget) hover = { region: null, section: null }; }, true);
 
@@ -397,56 +442,56 @@ function leadsElsewhere(el) {
   return url.origin === location.origin && url.pathname !== location.pathname && /\/(questions|submissions)\//.test(url.pathname);
 }
 
-// Registered on window (capture) so a blocked click never reaches Gradescope's own handlers.
+// Registered on window (capture). Nothing is blocked any more; clicks are only logged.
 addEventListener("click", (e) => {
-  if (!logging() || barHost.contains(e.target) || picking) return;
-  const control = e.target.closest?.("button, a, [role='button'], [role='menuitem'], [role='option'], summary");
+  if (!e.isTrusted || !logging() || barHost.contains(e.target) || widgetHost.contains(e.target) || picking) return;
+  const target = targetOf(e);
+  const control = target.closest?.("button, a, [role='button'], [role='menuitem'], [role='option'], summary");
   const label = control ? controlText(control) : "";
-  const isNav = control && (NAV_TEXT.test(label) || leadsElsewhere(control));
-  if (isNav) {
-    if (!leaving && !canLeave()) {
-      e.preventDefault(); e.stopImmediatePropagation();
-      send("nav_blocked", { control: label.slice(0, 60) });
-      showMessage(blockedMessage(), true);
-      return;
-    }
+  if (control && (NAV_TEXT.test(label) || leadsElsewhere(control))) {
+    closeWidget("navigate");
     flushAttention(); snapshot("navigate");
     send("navigate", { control: label.slice(0, 60) });
     leaving = true; setTimeout(() => { leaving = false; }, 3000);
     return;
   }
-  if (control && AI_RESULTS_HEADING.test(label)) {
+  if (control && (AI_RESULTS_HEADING.test(label) || /autograder results/i.test(label))) {
     setTimeout(() => { cache = {}; send("ai_results_toggle", { expanded: aiExpanded() }); }, 300);
     return;
   }
-  const region = regionOf(e.target);
-  if (region === "ai_panel") { send("ai_interaction", { action: "click", section: sectionOf(e.target), control: label.slice(0, 60) || null }); return; }
-  const item = rubricItemOf(e.target);
+  const region = regionOf(target);
+  if (region === "ai_panel") { send("ai_interaction", { action: "click", section: sectionOf(target), control: label.slice(0, 60) || null }); return; }
+  const item = rubricItemOf(target);
   if (item) {
-    const t = (toggles[ctx.key] ??= {});
-    t[item.category] = !t[item.category];
+    if (item.category) { const t = (toggles[ctx.key] ??= {}); t[item.category] = !t[item.category]; }
     send("rubric_action", { ...item, via: "click" });
     afterRubricChange();
   } else if (region === "rubric") afterRubricChange();
 }, true);
 
 document.addEventListener("keydown", (e) => {
-  if (e.target.closest?.(`${EDITABLE}, input, select`) || e.ctrlKey || e.metaKey || e.altKey) return;
-  // Gradescope applies rubric item N with the number key N; the page state is read afterwards.
-  if (/^[0-9]$/.test(e.key)) { send("rubric_action", { key: e.key, via: "key" }); afterRubricChange(); }
+  if (!e.isTrusted || e.target.closest?.(`${EDITABLE}, input, select`) || e.ctrlKey || e.metaKey || e.altKey) return;
+  // Gradescope toggles a rubric item with the key shown on it (1, 2, Q, W, ...); the page state is read afterwards.
+  if (e.key.length !== 1) return;
+  const info = rubricItemForKey(e.key);
+  if (!info) return;
+  if (info.category) { const t = (toggles[ctx.key] ??= {}); t[info.category] = !t[info.category]; }
+  send("rubric_action", { pressedKey: e.key, category: info.category, text: info.desc, band: info.band, group: info.group, itemKey: info.key, via: "key" });
+  afterRubricChange();
 }, true);
 document.addEventListener("focusout", (e) => { if (e.target.closest?.(EDITABLE)) snapshot("blur"); }, true);
 let commentTimer = null;
 document.addEventListener("input", (e) => {
-  if (!e.target.closest?.(EDITABLE) || barHost.contains(e.target)) return;
+  if (!e.target.closest?.(EDITABLE) || barHost.contains(e.target) || widgetHost.contains(e.target)) return;
   clearTimeout(commentTimer);
   commentTimer = setTimeout(() => snapshot("typing"), 2000);
 }, true);
 
 document.addEventListener("copy", () => {
-  const anchor = getSelection()?.anchorNode;
+  const sel = widget.root?.getSelection?.() ?? getSelection();
+  const anchor = sel?.anchorNode;
   const el = anchor instanceof Element ? anchor : anchor?.parentElement;
-  if (el && inAi(el)) send("ai_interaction", { action: "copy", section: sectionOf(el), chars: getSelection().toString().length });
+  if (el && inAi(el)) send("ai_interaction", { action: "copy", section: sectionOf(el), chars: sel.toString().length });
 }, true);
 document.addEventListener("paste", (e) => {
   if (!e.target.closest?.(EDITABLE)) return;
@@ -455,10 +500,169 @@ document.addEventListener("paste", (e) => {
   send("comment_paste", { chars: text.length, fromAi: pasted.length >= 8 && normalize(aiText()).includes(pasted) });
 }, true);
 
+// ---- AI feedback widget ----------------------------------------------------------------------
+// A collapsed card at the top of the rubric column. Closed, it shows only "AI feedback for Q3.1";
+// open, it shows this question's section(s) from the autograder output. Gradescope's own block is
+// hidden by hide-ai.css; if the widget cannot be built the block is restored (fallback).
+
+const widgetHost = document.createElement("div");
+widgetHost.className = "gs-study-ai-widget";
+const widgetRoot = widgetHost.attachShadow({ mode: "open" });
+widgetRoot.innerHTML = `
+  <style>
+    :host { all: initial; display: block; margin: 0 0 12px; font: 14px/1.45 system-ui, sans-serif; color: #202124; }
+    .card { border: 1px solid #c3d4f0; border-radius: 10px; background: #f3f7ff; overflow: hidden; }
+    .toggle { all: unset; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+      padding: 10px 14px; cursor: pointer; font-weight: 600; color: #174ea6; }
+    .toggle:hover { background: #e8f0fe; }
+    .toggle:focus-visible { outline: 2px solid #1a73e8; outline-offset: -2px; }
+    .toggle .chev { font-size: 12px; color: #5f6368; }
+    .tag { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: #5f6368; margin-left: auto; }
+    .body { border-top: 1px solid #c3d4f0; background: #fff; max-height: 55vh; overflow: auto; padding: 4px 14px 12px; }
+    .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; padding: 8px 0 6px; font-weight: 600; }
+    .band { display: inline-block; padding: 1px 8px; border-radius: 999px; background: #174ea6; color: #fff; font-weight: 700; }
+    .title { color: #3c4043; font-weight: 500; }
+    section { margin: 0 0 10px; }
+    section + section { border-top: 1px dashed #dadce0; padding-top: 8px; }
+    .text { white-space: pre-wrap; }
+    .text p { margin: 0 0 .6em; }
+    .text pre { white-space: pre-wrap; font: inherit; margin: 0; }
+    .text code { font: 500 .92em/1.3 ui-monospace, Menlo, monospace; background: #f1f3f4; padding: 0 3px; border-radius: 3px; }
+    .text strong { font-weight: 600; }
+    .note { color: #5f6368; font-size: 12.5px; margin: 6px 0 0; }
+    .hide { all: unset; cursor: pointer; color: #174ea6; font-weight: 600; padding: 6px 0 0; display: inline-block; }
+    .hide:focus-visible { outline: 2px solid #1a73e8; }
+    [hidden] { display: none !important; }
+  </style>
+  <div class="card">
+    <button class="toggle" type="button" aria-expanded="false"><span class="label">AI feedback</span><span class="tag">study</span><span class="chev">▸ Show</span></button>
+    <div class="body" hidden></div>
+  </div>`;
+const $w = (sel) => widgetRoot.querySelector(sel);
+let widget = { key: null, state: "none", open: false, openedAt: 0, opens: 0, sections: [], match: null, aiBand: "", body: null, root: widgetRoot };
+let widgetBuild = null;
+
+function setFallback(reason) {
+  document.documentElement.classList.add("gs-study-ai-fallback");
+  widget.state = "fallback"; widget.match = "fallback";
+  widgetHost.remove();
+  send("ai_widget_fallback", { reason });
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitForSections() {
+  const until = performance.now() + AI_WIDGET.sectionWaitMs;
+  while (performance.now() < until) {
+    cache.sections = null;
+    const sections = aiSections();
+    if (sections.length) return sections;
+    await sleep(250);
+  }
+  return [];
+}
+const titleWords = (text) => new Set(words(text).filter((w) => w.length > 3));
+// This question's section(s): the configured map, else the section whose title shares the most
+// words with the Gradescope question title, else every section.
+function pickSections(sections) {
+  const mapped = AI_SECTION_MAP[ctx.ids.question];
+  if (mapped) {
+    const list = sections.filter((s) => mapped.includes(s.id));
+    if (list.length) return { list, match: "map" };
+  }
+  const q = questionInfo();
+  if (q) {
+    const qw = titleWords(q.title);
+    let best = null, bestScore = 0, tie = false;
+    for (const s of sections) {
+      let score = 0;
+      for (const w of titleWords(s.title)) if (qw.has(w)) score++;
+      if (score > bestScore) { best = s; bestScore = score; tie = false; } else if (score === bestScore && score > 0) tie = true;
+    }
+    if (best && !tie) return { list: [best], match: "title" };
+  }
+  return { list: sections, match: "all" };
+}
+function ensureWidget() {
+  if (!AI_WIDGET.enabled || !ctx.key || !onCoursePage()) return;
+  if (widget.key === ctx.key && widget.state !== "none") return;
+  if (widgetBuild) return;
+  widgetBuild = buildWidget().catch((err) => { reportError("widget", err); setFallback("error"); }).finally(() => { widgetBuild = null; });
+}
+async function buildWidget() {
+  const key = ctx.key;
+  widget = { ...widget, key, state: "building", open: false, openedAt: 0, opens: 0, sections: [], match: null, aiBand: "", body: null };
+  widgetHost.remove();
+  let sections = aiSections();
+  if (!sections.length) {
+    const toggle = query(AI_WIDGET.toggleSelector);
+    if (!toggle) return setFallback("no_toggle");
+    if (toggle.getAttribute("aria-expanded") !== "true") toggle.click(); // synthetic: not logged as the grader's
+    sections = await waitForSections();
+    if (ctx.key !== key) return; // moved on meanwhile
+    if (!sections.length) return setFallback("no_sections");
+  }
+  const mount = query(AI_WIDGET.mount) ?? query(".submissionGraderSidebar");
+  if (!mount) return setFallback("no_mount");
+  const { list, match } = pickSections(sections);
+  const q = questionInfo();
+  Object.assign(widget, { state: "ready", sections: list, match, aiBand: list.map((s) => s.mark).filter(Boolean).join("/") });
+  $w(".label").textContent = `AI feedback${q ? ` for Q${q.number}` : ""}${match === "all" ? ` (${list.length} sections)` : ""}`;
+  $w(".toggle").setAttribute("aria-expanded", "false");
+  $w(".chev").textContent = "▸ Show";
+  const body = $w(".body");
+  body.hidden = true;
+  body.replaceChildren(...list.map((s) => {
+    const sec = document.createElement("section");
+    sec.dataset.section = s.id;
+    const head = document.createElement("div");
+    head.className = "head";
+    if (s.mark) { const band = document.createElement("span"); band.className = "band"; band.textContent = s.needsReview ? "needs review" : s.mark; head.append(band); }
+    const title = document.createElement("span"); title.className = "title"; title.textContent = `${s.id} · ${s.title}`; head.append(title);
+    const text = document.createElement("div"); text.className = "text";
+    const src = s.el.querySelector(".testCase--body") ?? s.el;
+    text.append(...[...src.childNodes].map((n) => n.cloneNode(true)));
+    sec.append(head, text);
+    return sec;
+  }), Object.assign(document.createElement("button"), { className: "hide", type: "button", textContent: "▴ Hide" }));
+  widget.body = body;
+  mount.prepend(widgetHost);
+  send("ai_widget_ready", { match, sectionIds: list.map((s) => s.id), aiBand: widget.aiBand, sectionCount: sections.length });
+  snapshot("widget_ready");
+}
+function openWidget() {
+  if (widget.state !== "ready" || widget.open) return;
+  widget.open = true; widget.openedAt = performance.now(); widget.opens++;
+  widget.body.hidden = false;
+  $w(".toggle").setAttribute("aria-expanded", "true");
+  $w(".chev").textContent = "▾ Shown";
+  send("ai_widget_opened", { sectionIds: widget.sections.map((s) => s.id), aiBand: widget.aiBand, opens: widget.opens });
+  lastInput = performance.now();
+}
+function closeWidget(reason) {
+  if (!widget.open) return;
+  widget.open = false;
+  if (widget.body) widget.body.hidden = true;
+  $w(".toggle").setAttribute("aria-expanded", "false");
+  $w(".chev").textContent = "▸ Show";
+  send("ai_widget_closed", { reason, openMs: Math.round(performance.now() - widget.openedAt) });
+}
+widgetRoot.addEventListener("click", (e) => {
+  const button = e.target.closest("button");
+  if (!button) return;
+  if (button.classList.contains("toggle")) return widget.open ? closeWidget("toggle") : openWidget();
+  if (button.classList.contains("hide")) return closeWidget("hide");
+});
+widgetRoot.addEventListener("scroll", (e) => {
+  if (e.target !== widget.body) return;
+  attention.aiScrollPx += Math.abs(e.target.scrollTop - (widget.lastScrollTop ?? 0));
+  widget.lastScrollTop = e.target.scrollTop;
+  markInput();
+}, true);
+widgetRoot.addEventListener("keydown", (e) => { if (e.key === "Escape" && widget.open) closeWidget("escape"); });
+
 // ---- Study bar -------------------------------------------------------------------------------
 // A compact bar pinned to the top of every Gradescope grading page (draggable, like a screen-share
 // bar). Before a session it offers Start; during one it shows recording state, the open answer
-// and its timer, the AI-use buttons, Skip, Pause and End. Pausing also covers the page.
+// and its timer, Skip, Pause and End. Pausing also covers the page.
 
 const barHost = document.createElement("div");
 const bar = barHost.attachShadow({ mode: "open" });
@@ -482,20 +686,14 @@ bar.innerHTML = `
     .q { font-weight: 600; max-width: 16em; overflow: hidden; text-overflow: ellipsis; }
     .clock { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 1.17em; color: #fff; }
     .qtotal { color: #9aa0a6; font-variant-numeric: tabular-nums; }
-    .ai { display: flex; align-items: center; gap: .33em; }
-    .ai .label { color: #bdc1c6; margin-right: .15em; }
-    .ai.todo .label { color: #fdd663; font-weight: 600; }
     .tools { display: flex; gap: .25em; }
     button { font: inherit; cursor: pointer; border-radius: .5em; padding: .33em .75em; border: 1px solid #5f6368; background: #3c4043; color: #e8eaed; white-space: nowrap; }
     button:hover { background: #4a4e52; }
-    button.choice[aria-pressed="true"] { background: #8ab4f8; border-color: #8ab4f8; color: #202124; font-weight: 600; }
     button.primary { background: #8ab4f8; border-color: #8ab4f8; color: #202124; font-weight: 600; }
     button.end { background: #c5221f; border-color: #c5221f; color: #fff; }
     button.icon { padding: .33em .5em; }
     input { font: inherit; padding: .33em .5em; border-radius: .5em; border: 1px solid #5f6368; background: #303134; color: #e8eaed; width: 24em; max-width: 60vw; }
-    .msg, .pending { padding: .5em .85em; border-radius: .66em; background: #fef7e0; color: #3c2a00; box-shadow: 0 2px 8px rgba(0,0,0,.2); display: flex; gap: .5em; align-items: center; flex-wrap: wrap; }
-    .pending { background: #fce8e6; color: #5c0b0b; }
-    .pending button { background: #fff; color: #202124; border-color: #dadce0; }
+    .msg { padding: .5em .85em; border-radius: .66em; background: #fef7e0; color: #3c2a00; box-shadow: 0 2px 8px rgba(0,0,0,.2); display: flex; gap: .5em; align-items: center; flex-wrap: wrap; }
     .shake { animation: shake .35s ease-in-out 2; }
     @keyframes shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
     .overlay { position: fixed; inset: 0; z-index: 2147483645; background: #202124; color: #e8eaed; display: grid; place-content: center;
@@ -503,7 +701,7 @@ bar.innerHTML = `
     .overlay b { font-size: 22px; }
     .overlay button { justify-self: center; font-size: 15px; padding: 8px 18px; }
     .paused .full { display: none !important; }
-    /* Minimized: only what's needed to move on (AI use) and to step away (Pause). */
+    /* Minimized: only the recording state and Pause. */
     .min > :not(.keep), .min .rec-text, .min .startrec { display: none !important; }
     [hidden] { display: none !important; }
   </style>
@@ -520,7 +718,6 @@ bar.innerHTML = `
       <span data-view="live" class="overview">Not grading right now. Open a question to grade; timing starts automatically.</span>
       <span data-view="live" data-answer class="entry"><span class="q"></span><span class="clock" title="Time on this answer">00:00</span><span class="qtotal full" title="Total time on this question"></span></span>
       <span data-view="live" data-answer class="sep full"></span>
-      <span data-view="live" data-answer class="ai full keep"><span class="label">AI use:</span></span>
       <button data-view="live" data-answer class="skip full" title="Leave this answer for now and come back later">Skip ⏭</button>
       <span data-view="live" class="sep full"></span>
       <button data-view="live" class="pause keep" title="Pause timer and recording">⏸ Pause</button>
@@ -528,7 +725,6 @@ bar.innerHTML = `
       <span class="tools"><button class="icon size" data-step="-1" title="Make the bar smaller">A−</button><button class="icon size" data-step="1" title="Make the bar larger">A+</button><button class="icon help" title="How this works">?</button></span>
       <button class="icon min-btn keep" title="Minimize">–</button>
     </div>
-    <div class="pending" hidden></div>
     <div class="msg" hidden></div>
   </div>`;
 const $b = (sel) => bar.querySelector(sel);
@@ -536,8 +732,6 @@ let ui = { minimized: false, left: null, top: null, scale: 1 };
 const SCALE_MIN = 0.8, SCALE_MAX = 2;
 let endArmed = false;
 let msgTimer = null;
-
-$b(".ai").append(...USAGE_OPTIONS.map(([value, text]) => Object.assign(document.createElement("button"), { className: "choice", textContent: text, value })));
 
 function showMessage(text, shake = false) {
   const msg = $b(".msg");
@@ -578,19 +772,15 @@ bar.addEventListener("click", async (e) => {
   if (button.classList.contains("end")) {
     if (!endArmed) {
       endArmed = true;
-      showMessage(isDone(ctx.key) || !ctx.key ? "Click ■ End again to end the session and save your files." : "This answer has no AI-use choice yet. Click ■ End again to end anyway.");
+      showMessage("Click ■ End again to end the session and save your files.");
       setTimeout(() => { endArmed = false; }, 5000);
       return;
     }
     endArmed = false;
+    closeWidget("session_end");
     flushAttention(); snapshot("session_end");
     await command("endSession");
     showMessage("Session ended. Your recording and logs are being saved to Downloads/grading-study/.");
-    return;
-  }
-  if (button.classList.contains("choice")) {
-    const key = button.closest(".pending") ? button.dataset.key : ctx.key;
-    if (key) setUsage(key, button.value, key !== ctx.key);
   }
 });
 bar.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter" && e.target.classList.contains("code")) $b(".go").click(); });
@@ -612,10 +802,6 @@ function clock(ms) {
   const mm = String(Math.floor(s / 60) % 60).padStart(2, "0"), ss = String(s % 60).padStart(2, "0");
   return s >= 3600 ? `${Math.floor(s / 3600)}:${mm}:${ss}` : `${mm}:${ss}`;
 }
-const answerLabel = (key) => {
-  const [, q, sub] = key.match(/^q?(\w+)-s(\d+)$/) ?? [];
-  return q ? `question ${q}, submission ${sub}` : key;
-};
 const onCoursePage = () => /^\/courses\/\d+/.test(location.pathname) && inStudyCourse();
 function renderBar() { try { drawBar(); } catch (err) { reportError("bar", err); } }
 function drawBar() {
@@ -634,7 +820,6 @@ function drawBar() {
   $b(".overlay").hidden = !(status.active && status.paused);
   if (view === "idle") {
     if (!$b(".code").value && status.graderId) $b(".code").value = status.graderId;
-    $b(".pending").hidden = true;
     return;
   }
   $b(".who").textContent = `Grader ${status.graderId.slice(0, 8)}`;
@@ -649,23 +834,6 @@ function drawBar() {
   const prefix = ctx.ids.question ? `q${ctx.ids.question}-` : null;
   const total = prefix ? Object.entries(entryMs).filter(([k]) => k.startsWith(prefix)).reduce((sum, [, ms]) => sum + ms, 0) : 0;
   $b(".qtotal").textContent = prefix ? `Q total ${clock(total)}` : "";
-  const a = answers[ctx.key] ?? {};
-  $b(".ai").classList.toggle("todo", !a.usage);
-  $b(".ai .label").textContent = a.usage ? "AI use:" : "AI use? ▸";
-  bar.querySelectorAll(".bar .choice").forEach((b) => b.setAttribute("aria-pressed", String(a.usage === b.value)));
-  // Earlier answers left without an AI-use choice are asked about here, one at a time.
-  const missed = pending.find((k) => k !== ctx.key);
-  const box = $b(".pending");
-  box.hidden = !missed;
-  if (missed && box.dataset.key !== missed) {
-    box.dataset.key = missed;
-    box.replaceChildren(Object.assign(document.createElement("span"), { textContent: `You left ${answerLabel(missed)} without an AI-use answer. What did you do with the AI there?` }),
-      ...USAGE_OPTIONS.map(([value, text]) => {
-        const b = Object.assign(document.createElement("button"), { className: "choice", textContent: text, value });
-        b.dataset.key = missed;
-        return b;
-      }));
-  }
 }
 
 // ---- Calibration (researcher tool) -----------------------------------------------------------
@@ -754,7 +922,8 @@ function probe() {
     key: ctx.key, question: questionInfo(), regions,
     aiResults: aiResultsBlock() ? (aiExpanded() ? "found, expanded" : "found, collapsed") : "not found",
     sections: aiSections().map(({ id, mark, needsReview }) => (needsReview ? `${id}:needs review` : `${id}:${mark || "?"}`)),
-    rubric: rubricItems().map(({ text, points, category, applied }) => ({ text: text.slice(0, 80), points, category, applied })),
+    widget: { state: widget.state, match: widget.match, sections: widget.sections.map((s) => s.id), aiBand: widget.aiBand, open: widget.open, opens: widget.opens },
+    rubric: rubricItems().map(({ desc, points, key, group, band, category, applied }) => ({ text: desc.slice(0, 80), points, key, group, band, category, applied })),
     commentBoxes: document.querySelectorAll(EDITABLE).length
   };
 }
@@ -765,7 +934,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
 
 function loadAnswers(saved) {
   answers = saved?.answers ?? {};
-  pending = saved?.pending ?? [];
   lastEntry = saved?.lastEntry ?? null;
 }
 chrome.storage.local.get(["studyStatus", "selectors", "studyAnswers", "studyEntryMs", "barUi"]).then((saved) => {
@@ -774,7 +942,7 @@ chrome.storage.local.get(["studyStatus", "selectors", "studyAnswers", "studyEntr
   loadAnswers(saved.studyAnswers);
   entryMs = saved.studyEntryMs ?? {};
   ui = { ...ui, ...saved.barUi };
-  announce(); renderBar();
+  announce(); renderBar(); ensureWidget();
 });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
@@ -789,7 +957,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes.studyStatus) {
     const was = logging();
     status = { ...status, ...changes.studyStatus.newValue };
-    if (!was && logging()) announce();
+    if (!was && logging()) { announce(); if (widget.state === "ready") send("ai_widget_ready", { match: widget.match, sectionIds: widget.sections.map((s) => s.id), aiBand: widget.aiBand, sectionCount: aiSections().length, replay: true }); }
     renderBar();
   }
 });

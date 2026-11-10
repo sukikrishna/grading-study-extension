@@ -11,7 +11,8 @@ Writes to <out> (default: <root>/combined):
   all_visits.csv     every visit from every session, plus session_folder, video_path and
                      overall_visit (1st, 2nd, ... visit to that answer across all sessions)
   all_answers.csv    one row per grader x answer (student x question), merged across sessions,
-                     so an answer started one day and finished the next is a single row
+                     so an answer started one day and finished the next is a single row; ai_use is
+                     derived (not_seen / kept / edited / seen_only), never self-reported
   all_questions.csv  one row per question across all graders, and one per grader x question
 """
 import argparse
@@ -20,7 +21,7 @@ import statistics
 from collections import defaultdict
 from pathlib import Path
 
-USES = ["kept", "edited", "not_used"]
+USES = ["not_seen", "kept", "edited", "seen_only"]
 
 
 def read_csv(path):
@@ -76,16 +77,20 @@ def load_visits(root):
 
 
 def load_session_answers(root):
-    """Latest answers.csv row per grader x answer, for the per-session page readings (rubric etc.)."""
-    latest = {}
+    """Per grader x answer: the latest answers.csv row that has a grade (else the latest row), plus
+    whether the AI feedback was ever opened in any session."""
+    latest, seen = {}, {}
     for folder in session_folders(root):
         path = folder / "answers.csv"
         if not path.exists():
             continue
         for row in read_csv(path):
             key = (row["grader_id"], row["answer_key"])
-            if row.get("rubric_verdict") not in ("", "none") or key not in latest:
+            seen[key] = seen.get(key, False) or row.get("ai_seen") == "1"
+            if row.get("status") == "graded" or key not in latest:
                 latest[key] = row
+    for key, row in latest.items():
+        row["ai_seen_any"] = "1" if seen[key] else "0"
     return latest
 
 
@@ -96,10 +101,14 @@ def combine_answers(visits, session_answers):
     rows = []
     for (grader, key), vs in groups.items():
         vs.sort(key=lambda v: v["started_at"])
-        uses = [v["ai_use_at_end"] for v in vs if v.get("ai_use_at_end")]
-        final_use = uses[-1] if uses else ""
         skipped = any(v.get("ended_by") == "skip" for v in vs)
         extra = session_answers.get((grader, key), {})
+        # AI use is derived per session from the rubric, band and comment (summary.js). Across
+        # sessions: the graded session's value, upgraded to "seen" if the widget was opened earlier.
+        final_use = extra.get("ai_use", "")
+        if final_use == "not_seen" and extra.get("ai_seen_any") == "1":
+            final_use = "seen_only"
+        status = extra.get("status") or ("skipped" if skipped else "unfinished")
         rows.append({
             "grader_id": grader,
             "question_id": vs[0]["question_id"],
@@ -115,18 +124,27 @@ def combine_answers(visits, session_answers):
             "wall_s": round(sum(num(v["wall_s"]) for v in vs), 1),
             "paused_s": round(sum(num(v["paused_s"]) for v in vs), 1),
             "ai_use": final_use,
-            "status": "answered" if final_use else "skipped" if skipped else "missing",
+            "status": status,
+            "ai_seen": extra.get("ai_seen_any", ""),
+            "ai_open_s": round(sum(num(v.get("ai_open_s")) for v in vs), 1),
+            "ai_read_s": extra.get("ai_read_s", ""),
+            "ai_band": extra.get("ai_band", ""),
+            "tf_band": extra.get("tf_band", ""),
+            "band_agree": extra.get("band_agree", ""),
             "rubric_verdict": extra.get("rubric_verdict", ""),
             "rubric_points": extra.get("rubric_points", ""),
             "comment_chars": extra.get("comment_chars", ""),
             "comment_ai_overlap": extra.get("comment_ai_overlap", ""),
-            "ai_results_opened": extra.get("ai_results_opened", ""),
         })
+    # Give every visit its answer's final AI use, for cut_clips.py.
+    final = {(r["grader_id"], r["answer_key"]): r["ai_use"] for r in rows}
+    for v in visits:
+        v["ai_use"] = final.get((v["grader_id"], v["answer_key"]), "")
     return sorted(rows, key=lambda r: (r["grader_id"], r["question_number"], r["first_started_at"]))
 
 
 def question_row(scope, rows):
-    answered = [r for r in rows if r["status"] == "answered"]
+    answered = [r for r in rows if r["status"] == "graded"]
     active = [r["active_s"] for r in answered]
 
     def share(test, pool=answered):
@@ -139,12 +157,14 @@ def question_row(scope, rows):
         "question_title": next((r["question_title"] for r in rows if r["question_title"]), ""),
         "graders": len({r["grader_id"] for r in rows}),
         "answers": len(rows),
-        "answered": len(answered),
+        "graded": len(answered),
         "skipped_unfinished": sum(1 for r in rows if r["status"] == "skipped"),
-        "missing": sum(1 for r in rows if r["status"] == "missing"),
+        "unfinished": sum(1 for r in rows if r["status"] == "unfinished"),
         "total_active_s": round(sum(r["active_s"] for r in rows), 1),
         "mean_active_s_per_answer": round(statistics.mean(active), 1) if active else "",
         "median_active_s_per_answer": round(statistics.median(active), 1) if active else "",
+        "share_ai_seen": share(lambda r: r["ai_seen"] == "1"),
+        "share_band_agree": share(lambda r: r["band_agree"] == "1", [r for r in answered if r["band_agree"] != ""]),
         **{f"share_ai_{u}": share(lambda r, u=u: r["ai_use"] == u) for u in USES},
         "share_rubric_ai_error": share(lambda r: r["rubric_verdict"] == "ai_error"),
         "share_rubric_ai_correct": share(lambda r: r["rubric_verdict"].startswith("ai_correct")),

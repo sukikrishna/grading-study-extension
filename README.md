@@ -3,9 +3,11 @@
 A Chrome extension for collecting data in the **human + AI grading study**. The study measures how Teaching Fellows (TFs) work with AI-generated feedback on Gradescope. While a TF grades a problem set, the extension:
 
 - records how long each answer takes, with a pause for stepping away;
-- records, with one click per answer, whether the TF kept, edited or didn't use the AI feedback;
-- reads the TF's rubric verdict on the AI;
+- shows the AI feedback for the question being graded in a collapsed widget, and records whether it was opened and for how long (no self-report);
+- reads the TF's rubric verdict on the AI, the Final Grade band they applied, and their comment;
 - records the screen.
+
+> **v0.11 (branch `ai-widget`)** replaces the Kept / Edited / Didn't-use buttons and the Next-blocking with the AI feedback widget. Gradescope's own *Autograder Results* block is hidden on study-course pages. See §2 "The AI feedback widget" and the `ai_*`, `tf_band` and `band_agree` columns in §4.
 
 Grading itself works the same as without the extension.
 
@@ -21,7 +23,7 @@ The AI feedback comes from [`claude-grading-assistant`](https://github.com/rebec
 |---|---|
 | **Efficiency:** how long does grading take with AI feedback, and where does the time go? | Active time per answer and per question, time to the first rubric decision, time spent on the AI feedback vs. the rubric vs. the student's work, scrolling |
 | **Accuracy:** how often is the AI wrong, and where? | The rubric item the TF applies (autograder correct / correct with comments / made an error, with points), and which AI sections the TF says were wrong |
-| **Use of the AI feedback:** what do graders do with it? | Per-answer AI-use button: kept as-is, edited it (grade or feedback changed in any way), or didn't use it. Required before moving on. |
+| **Use of the AI feedback:** what do graders do with it? | Whether the AI feedback widget was opened (`ai_seen`), when, for how long and how far it was scrolled; and `ai_use`, derived from the rubric: `not_seen`, `kept` (CONFIRMED or the AI's band applied, no comment), `edited` (NOT CONFIRMED, a different band, or a comment), `seen_only`. |
 | **Feedback quality:** what do graders add or change? | The TF's comment text next to the AI text, overlap between them, and pastes of AI text. The text is kept for an LLM-as-judge comparison later. |
 | **Engagement:** do graders check the AI feedback or just accept it? | Whether *Autograder Results* was opened, time it was on screen, pointer time per AI section, plus the screen recording for qualitative coding |
 
@@ -32,14 +34,13 @@ Student-side measures (perceived fairness, learning from feedback, surveys) and 
 ### How grading works in the study
 
 1. The instructor builds the rubric with [`claude-grading-assistant`](https://github.com/rebeccanesson/claude-grading-assistant). The autograder runs on every submission.
-2. On Gradescope, each answer shows **Autograder Results**: the AI's feedback as numbered sections such as `2.1 — R — Show Reduction to Sorting (0/0)`.
-3. The TF checks the AI feedback against the student's work and applies a rubric item recording their verdict:
-   - **Autograder score and comments are correct**, or
-   - **Autograder score is correct. See below for instructor grader comments.**, or
-   - **Autograder made an error. See below for instructor corrections to autograder.** (with a points adjustment).
+2. On Gradescope, each answer carries the autograder's output: one section per PDF problem for the whole problem set, such as `2.1 — R — Show Reduction to Sorting (0/0)`, followed by the AI's reasoning per criterion. The extension hides Gradescope's own *Autograder Results* block and shows only the current question's section in the **AI feedback** widget at the top of the rubric column (§2).
+3. The TF checks the student's work, optionally opens the widget, and applies rubric items:
+   - **AI feedback and mark CONFIRMED** or **AI feedback NOT CONFIRMED. See comments.** (the verdict on the AI), and
+   - a band in the **Final Grade** group (R+, R, R-, L, N; keys Q W E R T), which is the actual grade.
 
    The TF adds comments in *Provide Comments Specific To This Submission*.
-4. The TF presses an **AI use** button on the study bar (below) and clicks **Next Ungraded**.
+4. The TF clicks **Next Ungraded**. Nothing has to be pressed on the study bar.
 
 ### Design notes
 
@@ -59,13 +60,13 @@ The extension runs only in the study's Gradescope course(s), set by `STUDY_COURS
 A dark bar pinned to the top center of every page of the study course, like a screen-share control bar. It can be dragged by its **⋮⋮** handle and remembers its position, size and minimized state.
 
 ```
-⋮⋮ Grader 3f2a9c1e ● REC │ Q3.1 Show reduction 02:31 Q total 1:12:05 │ AI use? ▸ [Kept as-is] [Edited it] [Didn't use] [Skip ⏭] │ [⏸ Pause] [■ End] [A−][A+][?] [–]
+⋮⋮ Grader 3f2a9c1e ● REC │ Q3.1 Show reduction 02:31 Q total 1:12:05 │ [Skip ⏭] │ [⏸ Pause] [■ End] [A−][A+][?] [–]
 ```
 
 Minimized (**–**), it keeps only what's needed to move on and to step away. **⤢** restores the full bar.
 
 ```
-⋮⋮ ● AI use: [Kept as-is] [Edited it] [Didn't use] [⏸ Pause] [⤢]
+⋮⋮ ● [⏸ Pause] [⤢]
 ```
 
 | Part | What it does |
@@ -73,8 +74,7 @@ Minimized (**–**), it keeps only what's needed to move on and to step away. **
 | **● REC** | Recording state. If the recording isn't running, a **Start recording** button appears here. |
 | **Q3.1 Show reduction 02:31** | The question being graded, from Gradescope, and a live timer for this student's answer. The timer counts only while the page is visible, the grader isn't paused, and there has been input in the last 2 minutes. |
 | **Q total** | Time on all answers to this question so far. |
-| **AI use** | **Kept as-is**: the AI's grade and feedback were left unchanged. **Edited it**: the AI's grade or feedback was changed in any way, including corrections or added comments. **Didn't use**: graded without the AI feedback. Shown in yellow until one is chosen. |
-| **Skip ⏭** | Leaves this answer for now, records the skip, and goes to the next ungraded answer. When the grader comes back to it, an AI-use choice is needed again. |
+| **Skip ⏭** | Leaves this answer for now, records the skip, and goes to the next ungraded answer. If Gradescope has no other ungraded answer for the question, the bar says so. |
 | **⏸ Pause** | Pauses the timer, the logging and the screen recording, and covers the page with a solid "Paused" screen so student work isn't visible while the grader is away. **▶ Resume** continues. |
 | **■ End** | Ends the session (click twice to confirm). Saves the video and the log files. |
 | **A− / A+** | Make the bar smaller or larger (80%–200%). A larger bar wraps onto a second row, never off the screen. |
@@ -84,15 +84,22 @@ Minimized (**–**), it keeps only what's needed to move on and to step away. **
 
 Before a session starts, the bar shows a **grader ID** field and **Start session** instead. During a session it shows the first characters of the ID ("Grader 3f2a9c1e", full ID on hover), so graders can confirm it is theirs.
 
-### Moving on requires an AI-use answer
+### The AI feedback widget
 
-A grader can't move to another answer until they've pressed an AI-use button or **Skip**. Three layers enforce this:
+On study-course grading pages the extension hides Gradescope's *Autograder Results* block (`hide-ai.css`, applied at `document_start` so it never flashes) and inserts a collapsed card at the top of the rubric column:
 
-1. **Next / Previous / Next Ungraded**, and links to other answers or questions (question dropdown, submission list), are blocked. The bar shakes and explains why.
-2. **Any other way off the page** (keyboard shortcut, address bar, closing the tab) triggers Chrome's "Leave site?" prompt.
-3. **If the grader leaves anyway**, the next page shows "You left question 7, submission 103 without an AI-use answer" with the three buttons. Next stays blocked until it's answered.
+```
+┌ AI feedback for Q3.1                        STUDY   ▸ Show ┐
+└─────────────────────────────────────────────────────────────┘
+```
 
-Every answer ends up **answered**, **skipped** (never returned to), or **missing**, and the data records which.
+Closed, it shows nothing else: no band, no text. Opening it (**Show**) reveals this question's section from the autograder output, with the AI's band as a pill and the reasoning below, in a scrollable panel. **Hide** or Esc closes it. The card is rebuilt for every answer and always starts closed.
+
+What it records: `ai_widget_ready` (which section was matched and how), `ai_widget_opened` / `ai_widget_closed`, time open (`ai_open_s`), time open and on screen with recent input (`ai_read_s`), scrolling inside it, pointer time and copies. The answer's `ai_use` is then derived from the rubric, never asked.
+
+How the section is chosen (`ai_match`): the `AI_SECTION_MAP` in `config.js` (Gradescope question ID → autograder section ID), else the section whose title shares the most words with the Gradescope question title, else all sections. If the autograder output cannot be found at all, the widget is not shown, Gradescope's block is restored and `ai_widget_fallback` is logged, so the AI arm never silently loses its feedback. **Check current page** in the extension menu shows the match.
+
+The extension also opens the collapsed **Final Grade** rubric group once per page (`AI_WIDGET.expandGradeGroup`) so the applied band is on the page and readable.
 
 ### Tutorial
 
@@ -142,8 +149,8 @@ The two-minute tutorial opens in a new tab.
 2. In the bar, paste the test grader ID `00000000-0000-4000-8000-000000000001` and click **Start session**.
 3. In the recorder tab that opens, click **Start recording** → **Entire screen** → **Share**. You're switched back to Gradescope.
 4. Open a question and grade a few answers. Try each control:
-   - an **AI use** button, then **Next Ungraded**;
-   - **Next** without choosing AI use, which should be blocked;
+   - the **AI feedback** card: Show, scroll, Hide;
+   - a Final Grade band by key (Q W E R T) and by click, then **Next Ungraded**;
    - **Skip**;
    - **⏸ Pause** / **▶ Resume**;
    - **A− / A+**;
@@ -190,7 +197,7 @@ For a small pilot, graders install the same way as steps 1–2 above, from a zip
 
 1. Open any Gradescope grading page. In the study bar, paste your **grader ID** and click **Start session**. It's remembered for later sessions.
 2. In the recorder tab: **Start recording** → **Entire screen** → **Share**. You're returned to Gradescope.
-3. Grade as usual. For each answer: apply the rubric, add comments, press one **AI use** button, then click **Next Ungraded**. Use **Skip** to come back to an answer later.
+3. Grade as usual. For each answer: open the AI feedback card if you want it, apply the rubric, add comments, then click **Next Ungraded**. Use **Skip** to come back to an answer later.
 4. **⏸ Pause** whenever you step away. When you're finished, press **■ End** twice.
 5. Upload the new files in `Downloads/grading-study/` to the study drive.
 
@@ -214,7 +221,8 @@ For trying the extension out, use the test ID `00000000-0000-4000-8000-000000000
    - each rubric item with its points, its verdict category, and whether it is **APPLIED** or off.
 
    If a rubric item shows **state unreadable**, verdicts fall back to replaying clicks. That fallback is correct for first-time grading but not for reopened answers. Send a page sample, and `appliedState()` in `content.js` can be adapted. If a rubric item has **no verdict category**, adjust `RUBRIC_VERDICTS` in `config.js`.
-3. Grade 5–10 mock submissions. Then compare `answers.csv` against the recording for timing, rubric verdicts and AI-use answers.
+3. Fill `AI_SECTION_MAP` in `config.js` for the assignment (or ask the autograder to name sections with the Gradescope question number) and confirm the match with **Check current page**.
+4. Grade 5–10 mock submissions. Then compare `answers.csv` against the recording for timing, rubric verdicts, bands and widget opens.
 
 ---
 
@@ -249,9 +257,9 @@ Downloads/grading-study/
 | File | Contents |
 |---|---|
 | `screen-recording.webm` | The session's screen recording, with pauses cut out. It plays in Chrome or VLC. To make it seekable elsewhere, run `ffmpeg -i in.webm -c copy out.webm`. |
-| `visits.csv` | **One row per visit**: each continuous stretch one student × question was open. It has the clock start and end (`started_at`, `ended_at`), where that falls in the video (`video_file`, `video_start_s`, `video_end_s`), `active_s`, `wall_s`, `paused_s`, the AI-use choice at the end of the visit, and how it ended (`navigate: Next Ungraded`, `skip`, `left page another way`, `session_end`, …). |
+| `visits.csv` | **One row per visit**: each continuous stretch one student × question was open. It has the clock start and end (`started_at`, `ended_at`), where that falls in the video (`video_file`, `video_start_s`, `video_end_s`), `active_s`, `wall_s`, `paused_s`, whether and how long the AI feedback was open during the visit (`ai_opened`, `ai_open_s`), and how it ended (`navigate: Next Ungraded`, `skip`, `session_end`, …). |
 | `answers.csv` | **One row per student × question** in this session, with every measure below |
-| `questions.csv` | **One row per question** in this session: answers opened, answered, skipped and missing; total active time and wall time; mean and median time per answer; AI-use shares (kept / edited / didn't use); rubric verdict shares |
+| `questions.csv` | **One row per question** in this session: answers opened, graded, skipped and unfinished; total active time and wall time; mean and median time per answer; share with the AI feedback opened, mean open and read time; derived AI-use shares; band agreement; rubric verdict shares |
 | `events.json` | Every raw event of this session with a timestamp and `videoSec`. This is the source of truth; the CSVs are recomputed from it by `summary.js`. |
 
 **Coming back another day starts a new session and a new folder.** Earlier folders are never changed, and each folder holds only its own session. An answer that was skipped on Monday and finished on Tuesday has a visit in each folder. `tools/combine_sessions.py` (§5) merges them into one row.
@@ -264,19 +272,21 @@ Downloads/grading-study/
 | Efficiency | `active_s` | Seconds actively on this answer, summed over all its visits (see `visits.csv` for each visit): tab visible, input in the last 2 minutes, not paused |
 | | `time_on_page_s` | Wall-clock seconds the answer was open |
 | | `time_to_rubric_s` | Seconds from opening the answer to the first rubric action |
-| AI output | `ai_sections_found`, `ai_section_count`, `ai_marks`, `ai_needs_review` | AI sections recognized and the band per section (`1:R;2.1:R;2.2:R-`). Recognized once *Autograder Results* has been expanded on that answer. |
-| | `ai_results_opened` | Times the grader expanded *Autograder Results* |
+| AI output | `ai_sections_found`, `ai_section_count`, `ai_marks`, `ai_needs_review` | All autograder sections on the page and the band per section (`1:R;2.1:R;2.2:R-`) |
+| | `ai_match`, `ai_band` | How this question's section was chosen (`map`, `title`, `all`, `fallback`) and the AI's band for it (`R`) |
+| AI seen | `ai_seen`, `ai_opens`, `ai_first_open_s` | 1 if the widget was opened on this answer; how many times; seconds from opening the answer to the first open |
+| | `ai_open_s`, `ai_read_s`, `ai_scroll_px` | Seconds the widget was open; seconds it was open, on screen and with input in the last 2 minutes; pixels scrolled inside it |
+| | `ai_results_opened` | Fallback only: times Gradescope's own *Autograder Results* was expanded |
 | Rubric verdict | `rubric_verdict` | `ai_correct`, `ai_correct_with_comments`, `ai_error`, `other` (an applied item with no verdict category), or `none` |
+| | `tf_band`, `band_agree` | The Final Grade band the grader applied (`R-`), and 1 / 0 whether it equals `ai_band` (blank if either is missing) |
 | | `rubric_items_applied`, `rubric_points` | Exact text and points of every applied rubric item |
 | | `rubric_source`, `rubric_actions` | `page` (read from the rubric) or `clicks` (fallback); number of rubric clicks and number-key presses |
-| AI use | `ai_use` | `kept`, `edited`, `not_used`, or blank |
-| | `ai_use_late` | 1 if it was answered from the "you left … without an answer" prompt on a later page |
-| | `status` | `answered` (AI use recorded), `skipped` (only ever skipped), or `missing` |
-| | `skips`, `nav_blocked`, `leave_prompts` | Times the answer was skipped; times moving on was blocked; times Chrome's "Leave site?" prompt appeared |
+| AI use | `ai_use` | Derived: `not_seen` (widget never opened), `edited` (seen and NOT CONFIRMED, a different band, or a comment), `kept` (seen and CONFIRMED or the AI's band, no comment), `seen_only` |
+| | `status` | `graded` (a rubric item is applied), `skipped` (only ever skipped), or `unfinished` |
+| | `skips` | Times the answer was skipped |
 | Grader feedback | `comment_chars`, `comment_ai_overlap` | Length of the grader's comment, and the share of its word trigrams found in the AI text (0–1) |
 | | `comment_pastes`, `comment_pastes_from_ai` | Pastes into the comment, and how many were AI text |
-| Engagement | `ai_visible_s` | Seconds the expanded AI feedback was on screen while the grader was active |
-| | `hover_ai_panel_s`, `hover_rubric_s`, `hover_submission_s`, `comment_focus_s`, `scroll_px` | Pointer and typing time per page component. The submission area needs a calibrated selector. |
+| Engagement | `hover_ai_panel_s`, `hover_rubric_s`, `hover_submission_s`, `comment_focus_s`, `scroll_px` | Pointer and typing time per page component. The submission area needs a calibrated selector. |
 | | `ai_section_hover_s`, `ai_section_clicks`, `ai_copies` | Per-section pointer seconds (`2.1:8.5;2.2:3`), clicks, and copies from AI text |
 | | `markers` | "Mark moment" notes added from the extension menu |
 
@@ -284,7 +294,7 @@ The full comment text and AI text are kept in the `comment_snapshot` events of t
 
 ### Event types (events.json)
 
-`session_started` / `session_ended` / `paused` / `resumed` · `page_changed` (answer opened) · `question_info` · `visibility` · `idle_state` · `ai_feedback_present` (sections + marks) · `ai_results_toggle` · `rubric_action` · `ai_use` · `skip` · `nav_blocked` · `leave_prompt` · `answer_missed` · `navigate` (Next / Previous / answer links) · `comment_snapshot` (applied rubric items, comment text, AI text, overlap) · `comment_paste` · `attention` (15-second aggregates) · `ai_interaction` (section click / copy) · `marker` · `recording_started` / `recording_paused` / `recording_resumed` / `recording_stopped`
+`session_started` / `session_ended` / `paused` / `resumed` · `page_changed` (answer opened) · `question_info` · `visibility` · `idle_state` · `ai_feedback_present` (sections + marks) · `ai_widget_ready` / `ai_widget_opened` / `ai_widget_closed` / `ai_widget_fallback` · `ai_results_toggle` (fallback) · `rubric_action` (click or key, with the item's text, band and group) · `skip` · `navigate` (Next / Previous / answer links) · `comment_snapshot` (applied rubric items, comment text, AI text, overlap) · `comment_paste` · `attention` (15-second aggregates) · `ai_interaction` (section click / copy) · `marker` · `recording_started` / `recording_paused` / `recording_resumed` / `recording_stopped`
 
 ---
 
@@ -303,14 +313,14 @@ Writes `path/to/grading-study/combined/`:
 | File | Contents |
 |---|---|
 | `all_visits.csv` | Every visit from every session and grader, with `session_folder`, `video_path` and `overall_visit` (1st, 2nd, … visit to that answer across all sessions) |
-| `all_answers.csv` | One row per grader × student × question, **merged across sessions**: number of sessions and visits, first start and last end time, total `active_s` / `wall_s` / `paused_s`, final AI use, status, rubric verdict |
+| `all_answers.csv` | One row per grader × student × question, **merged across sessions**: number of sessions and visits, first start and last end time, total `active_s` / `wall_s` / `paused_s`, derived AI use, whether the AI feedback was ever opened, bands and agreement, status, rubric verdict |
 | `all_questions.csv` | One row per question across all graders (`scope = all graders`) and one per grader × question: answers, answered / skipped / missing, total, mean and median active time, AI-use and rubric shares |
 
 **2. Cut the videos down to the answers where the AI was used**
 
 ```bash
-python3 tools/cut_clips.py path/to/grading-study                 # answers marked "Kept as-is" or "Edited it"
-python3 tools/cut_clips.py path/to/grading-study --uses edited   # only answers where the AI was edited
+python3 tools/cut_clips.py path/to/grading-study                 # answers where the AI feedback was opened
+python3 tools/cut_clips.py path/to/grading-study --uses edited   # only answers where the grader disagreed with the AI
 python3 tools/cut_clips.py path/to/grading-study --dry-run       # list the ffmpeg commands only
 ```
 
@@ -325,7 +335,9 @@ For each visit to a matching answer, the script cuts that stretch out of the ses
 | `RUBRIC_VERDICTS` | Text patterns that put each rubric item into `ai_error` / `ai_correct_with_comments` / `ai_correct` |
 | `STUDY_COURSE_IDS` | Gradescope course ID(s) the study runs in; the extension is inactive on every other course. Empty list = all courses. |
 | `GRADER_ID_PATTERN`, `GRADER_IDS` | Grader ID format (UUID by default) and optional list of issued IDs |
-| `USAGE_OPTIONS` | The AI-use buttons on the study bar |
+| `AI_WIDGET` | The AI feedback widget: on/off, hide Gradescope's block, expand the Final Grade group, mount point, toggle selector |
+| `AI_SECTION_MAP` | Gradescope question ID → autograder section ID(s), per assignment |
+| `GRADE_GROUP_PATTERN` | The rubric group whose items are the grade bands (`Final Grade`) |
 | `REGIONS` | Optional selectors for the rubric and student-submission areas. These can also be set from the extension menu with **Pick**. |
 
 The idle threshold (120 s) is `IDLE_SECONDS` in `background.js` and `ATTENTION_IDLE_MS` in `content.js`.
@@ -350,7 +362,8 @@ The idle threshold (120 s) is `IDLE_SECONDS` in `background.js` and `ATTENTION_I
 |---|---|
 | `manifest.json` | Extension manifest (Chrome MV3) |
 | `config.js` | Study-specific settings (§6) |
-| `content.js` | Runs on Gradescope: the study bar, the move-on guard, page reading, logging, calibration |
+| `early.js` / `hide-ai.css` | At `document_start`: hide Gradescope's Autograder Results block on study-course pages |
+| `content.js` | Runs on Gradescope: the study bar, the AI feedback widget, page reading, logging, calibration |
 | `background.js` | Single writer for the event log; session state; idle detection; opens the recorder |
 | `recorder.html` / `recorder.js` | Screen recording; joins it into one video; saves video and log files at session end |
 | `summary.js` | Builds `visits.csv`, `answers.csv`, `questions.csv` and video offsets from the events, and saves the session's files |
