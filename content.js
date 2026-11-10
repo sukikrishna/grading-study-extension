@@ -153,7 +153,8 @@ function aiPanels() {
   const block = aiResultsBlock();
   return block ? [block] : [];
 }
-function inAi(el) { return aiPanels().some((panel) => panel.contains(el)); }
+// Inside the open widget's body (same shadow tree, so contains() works), or inside Gradescope's block.
+function inAi(el) { return Boolean(widget.open && widget.body?.contains(el)) || aiPanels().some((panel) => panel.contains(el)); }
 function sectionOf(el) {
   const own = el.closest?.("[data-section]");
   if (own) return own.dataset.section;
