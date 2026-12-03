@@ -285,10 +285,12 @@ function expandGradeGroup() {
     gradeGroupExpandedFor = ctx.path;
     if (button) {
       button.click(); cache.rubric = null;
-      // Gradescope scrolls the expanded group into view, which pushes the widget and the verdict
-      // items above the fold; scroll the rubric column back to the top.
+      // The synthetic click leaves the group's button focused, and Gradescope / Chrome scroll the
+      // focused element into view (again whenever the tab regains focus), which pushes the widget
+      // and the verdict items above the fold. Drop the focus and put the column back at the top.
       const column = query(AI_WIDGET.mount);
-      if (column) setTimeout(() => { column.scrollTop = 0; }, 350);
+      const settle = () => { if (document.activeElement === button) button.blur(); if (column) column.scrollTop = 0; };
+      for (const ms of [50, 350, 1000]) setTimeout(settle, ms);
     }
     return;
   }
