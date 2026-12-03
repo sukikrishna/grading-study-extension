@@ -99,7 +99,7 @@ What it records: `ai_widget_ready` (which section was matched and how), `ai_widg
 
 How the section is chosen (`ai_match`): the `AI_SECTION_MAP` in `config.js` (Gradescope question ID → autograder section ID), else the section whose title shares the most words with the Gradescope question title, else all sections. If the autograder output cannot be found at all, the widget is not shown, Gradescope's block is restored and `ai_widget_fallback` is logged, so the AI arm never silently loses its feedback. **Check current page** in the extension menu shows the match.
 
-The extension also opens the collapsed **Final Grade** rubric group once per page (`AI_WIDGET.expandGradeGroup`) so the applied band is on the page and readable.
+The applied **Final Grade** band is read from the group's summary row while the group is collapsed, and from its items once Gradescope expands it (it does so when a band key is pressed). `AI_WIDGET.expandGradeGroup` can open the group on load, but it is off by default because Gradescope then scrolls the verdict items and the widget out of view.
 
 ### Tutorial
 

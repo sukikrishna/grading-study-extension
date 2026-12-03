@@ -49,7 +49,7 @@ const RUBRIC_VERDICTS = [
 const AI_WIDGET = {
   enabled: true,
   hideGradescopeBlock: true,   // hide Gradescope's Autograder Results block (restored automatically if the widget fails)
-  expandGradeGroup: true,      // open the collapsed "Final Grade" rubric group on load so the applied band is readable
+  expandGradeGroup: false,     // true opens the collapsed "Final Grade" group on load (not needed: the collapsed group's summary shows the applied band)
   mount: ".submissionGraderSidebar--rubricAndAdjustment", // where the widget is inserted (top of the rubric column)
   toggleSelector: 'button[aria-label="View autograder results"]',
   sectionWaitMs: 6000

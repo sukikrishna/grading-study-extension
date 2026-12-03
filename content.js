@@ -218,6 +218,18 @@ function rubricItems() {
         if (!items.includes(el)) items.push(el);
       }
     }
+    // A collapsed group lists only its applied items, as .rubricItemGroupSummary--item rows.
+    const summaries = [];
+    for (const group of document.querySelectorAll(RUBRIC_GROUP_ROW)) {
+      if (group.querySelector(RUBRIC_ITEM) || group.parentElement?.querySelector(RUBRIC_GROUP_ITEMS)) continue; // expanded: real items are read
+      const title = cleanDesc(group.querySelector(RUBRIC_DESC)?.innerText);
+      const isBand = GRADE_GROUP_PATTERN.test(title);
+      for (const el of group.querySelectorAll(".rubricItemGroupSummary--item")) {
+        const desc = cleanDesc(el.querySelector("[class*='description']")?.innerText ?? el.innerText);
+        const points = el.querySelector(".rubricItemGroupSummary--points")?.innerText.trim() || null;
+        summaries.push({ el, text: el.innerText.trim().replace(/\s+/g, " ").slice(0, 200), desc, points, key: null, group: title, band: isBand ? desc : null, category: isBand ? null : verdictCategory(desc), applied: true });
+      }
+    }
     return items.map((el) => {
       const raw = el.innerText.trim().replace(/\s+/g, " ").slice(0, 200);
       const desc = cleanDesc(el.querySelector(RUBRIC_DESC)?.innerText) || raw;
@@ -226,7 +238,7 @@ function rubricItems() {
       const group = groupOf(el);
       const isBand = Boolean(group && GRADE_GROUP_PATTERN.test(group));
       return { el, text: raw, desc, points, key, group, band: isBand ? desc : null, category: isBand ? null : verdictCategory(desc), applied: appliedState(el) };
-    });
+    }).concat(summaries);
   });
 }
 // "one" (radio) or "many" (checkbox) selection on the Final Grade group, read from the group row.
@@ -274,16 +286,18 @@ function afterRubricChange() {
   cache.rubric = null;
   setTimeout(() => { cache.rubric = null; snapshot("rubric"); renderBar(); }, 400);
 }
-// Opens the collapsed Final Grade group once per page so the applied band is on the page (and
-// readable). The synthetic click is not logged as the grader's.
+// Optional (AI_WIDGET.expandGradeGroup, off by default): opens the collapsed Final Grade group once
+// per page. Not needed for reading the band, which a collapsed group shows in its summary row, and
+// it makes Gradescope scroll the verdict items and the widget out of view.
 let gradeGroupExpandedFor = null;
 function expandGradeGroup() {
   if (!AI_WIDGET.expandGradeGroup || gradeGroupExpandedFor === ctx.path) return;
   for (const row of document.querySelectorAll(RUBRIC_GROUP_ROW)) {
     if (!GRADE_GROUP_PATTERN.test(cleanDesc(row.querySelector(RUBRIC_DESC)?.innerText ?? row.innerText))) continue;
+    // The button keeps the label "Expand rubric item group N" in both states; aria-expanded tells them apart.
     const button = row.querySelector('[aria-label^="Expand rubric item group"]');
     gradeGroupExpandedFor = ctx.path;
-    if (button) {
+    if (button && button.getAttribute("aria-expanded") !== "true") {
       button.click(); cache.rubric = null;
       // The synthetic click leaves the group's button focused, and Gradescope / Chrome scroll the
       // focused element into view (again whenever the tab regains focus), which pushes the widget
@@ -502,12 +516,17 @@ addEventListener("click", (e) => {
 document.addEventListener("keydown", (e) => {
   if (!e.isTrusted || e.target.closest?.(`${EDITABLE}, input, select`) || e.ctrlKey || e.metaKey || e.altKey) return;
   // Gradescope toggles a rubric item with the key shown on it (1, 2, Q, W, ...); the page state is read afterwards.
-  if (e.key.length !== 1) return;
-  const info = rubricItemForKey(e.key);
-  if (!info) return;
-  if (info.category) { const t = (toggles[ctx.key] ??= {}); t[info.category] = !t[info.category]; }
-  send("rubric_action", { pressedKey: e.key, category: info.category, text: info.desc, band: info.band, group: info.group, itemKey: info.key, via: "key" });
-  afterRubricChange();
+  if (e.key.length !== 1 || !/[0-9a-z]/i.test(e.key)) return;
+  const pressed = e.key, key = ctx.key, at = Date.now();
+  const log = (info) => {
+    if (info.category) { const t = (toggles[key] ??= {}); t[info.category] = !t[info.category]; }
+    send("rubric_action", { key, pressedKey: pressed, pressedAt: at, category: info.category, text: info.desc, band: info.band, group: info.group, itemKey: info.key, via: "key" });
+    afterRubricChange();
+  };
+  const info = rubricItemForKey(pressed);
+  if (info) return log(info);
+  // Items of a collapsed group are not on the page until Gradescope expands it for this key press.
+  setTimeout(() => { cache.rubric = null; const late = ctx.key === key && rubricItemForKey(pressed); if (late) log(late); }, 300);
 }, true);
 document.addEventListener("focusout", (e) => { if (e.target.closest?.(EDITABLE)) snapshot("blur"); }, true);
 let commentTimer = null;
