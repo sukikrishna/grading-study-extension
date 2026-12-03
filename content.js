@@ -707,6 +707,11 @@ widgetRoot.addEventListener("scroll", (e) => {
   markInput();
 }, true);
 widgetRoot.addEventListener("keydown", (e) => { if (e.key === "Escape" && widget.open) closeWidget("escape"); });
+// Pointer position inside the widget, set here because the page-level listener only sees the host.
+widgetRoot.addEventListener("mouseover", (e) => {
+  const inBody = Boolean(widget.open && widget.body?.contains(e.target));
+  hover = { region: inBody ? "ai_panel" : "page", section: inBody ? e.target.closest?.("[data-section]")?.dataset.section ?? null : null };
+});
 
 // ---- Study bar -------------------------------------------------------------------------------
 // A compact bar pinned to the top of every Gradescope grading page (draggable, like a screen-share
