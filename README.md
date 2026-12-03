@@ -221,8 +221,9 @@ For trying the extension out, use the test ID `00000000-0000-4000-8000-000000000
    - each rubric item with its points, its verdict category, and whether it is **APPLIED** or off.
 
    If a rubric item shows **state unreadable**, verdicts fall back to replaying clicks. That fallback is correct for first-time grading but not for reopened answers. Send a page sample, and `appliedState()` in `content.js` can be adapted. If a rubric item has **no verdict category**, adjust `RUBRIC_VERDICTS` in `config.js`.
-3. Fill `AI_SECTION_MAP` in `config.js` for the assignment (or ask the autograder to name sections with the Gradescope question number) and confirm the match with **Check current page**.
-4. Grade 5–10 mock submissions. Then compare `answers.csv` against the recording for timing, rubric verdicts, bands and widget opens.
+3. Set the **Final Grade** rubric group to **Select one** (gear icon on the group) so a grader cannot leave two bands applied; **Check current page** warns if it is still "Select many". Consider making CONFIRMED / NOT CONFIRMED a select-one group as well.
+4. Fill `AI_SECTION_MAP` in `config.js` for the assignment (or ask the autograder to name sections with the Gradescope question number) and confirm the match with **Check current page**.
+5. Grade 5–10 mock submissions. Then compare `answers.csv` against the recording for timing, rubric verdicts, bands and widget opens.
 
 ---
 
@@ -278,10 +279,12 @@ Downloads/grading-study/
 | | `ai_open_s`, `ai_read_s`, `ai_scroll_px` | Seconds the widget was open; seconds it was open, on screen and with input in the last 2 minutes; pixels scrolled inside it |
 | | `ai_results_opened` | Fallback only: times Gradescope's own *Autograder Results* was expanded |
 | Rubric verdict | `rubric_verdict` | `ai_correct`, `ai_correct_with_comments`, `ai_error`, `other` (an applied item with no verdict category), or `none` |
-| | `tf_band`, `band_agree` | The Final Grade band the grader applied (`R-`), and 1 / 0 whether it equals `ai_band` (blank if either is missing) |
+| | `tf_band`, `band_count`, `band_agree` | The Final Grade band the grader applied (`R-`); how many band items are applied (more than 1 is a slip, possible while the group is "Select many"); 1 / 0 whether the single band equals `ai_band` (blank if either is missing or `band_count` ≠ 1) |
+| | `verdict_conflict` | 1 if CONFIRMED and NOT CONFIRMED are both applied |
+| | `point_adjustment`, `grade_group_mode` | The submission-specific point adjustment; whether the Final Grade group was "one" (radio) or "many" (checkbox) |
 | | `rubric_items_applied`, `rubric_points` | Exact text and points of every applied rubric item |
 | | `rubric_source`, `rubric_actions` | `page` (read from the rubric) or `clicks` (fallback); number of rubric clicks and number-key presses |
-| AI use | `ai_use` | Derived: `not_seen` (widget never opened), `edited` (seen and NOT CONFIRMED, a different band, or a comment), `kept` (seen and CONFIRMED or the AI's band, no comment), `seen_only` |
+| AI use | `ai_use` | Derived: `not_seen` (widget never opened), `edited` (seen and NOT CONFIRMED, a different band, a point adjustment, or a comment), `kept` (seen and CONFIRMED or the AI's band, nothing changed), `seen_only` |
 | | `status` | `graded` (a rubric item is applied), `skipped` (only ever skipped), or `unfinished` |
 | | `skips` | Times the answer was skipped |
 | Grader feedback | `comment_chars`, `comment_ai_overlap` | Length of the grader's comment, and the share of its word trigrams found in the AI text (0–1) |

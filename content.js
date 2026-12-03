@@ -229,11 +229,26 @@ function rubricItems() {
     });
   });
 }
+// "one" (radio) or "many" (checkbox) selection on the Final Grade group, read from the group row.
+// With "many" a grader can leave two bands applied; the group should be set to "Select one".
+function gradeGroupMode() {
+  for (const row of document.querySelectorAll(RUBRIC_GROUP_ROW)) {
+    if (!GRADE_GROUP_PATTERN.test(cleanDesc(row.querySelector(RUBRIC_DESC)?.innerText ?? row.innerText))) continue;
+    const m = row.innerText.match(/select\s+(one|many)/i);
+    return m ? m[1].toLowerCase() : "unknown";
+  }
+  return "";
+}
+// The submission-specific Point Adjustment (0 when empty or unreadable).
+function pointAdjustment() {
+  const n = Number(document.getElementById("pointAdjustment")?.value?.trim() || 0);
+  return Number.isFinite(n) ? n : 0;
+}
 function rubricState() {
   const items = rubricItems();
   const readable = items.some((i) => i.applied !== null);
   const applied = readable ? items.filter((i) => i.applied) : [];
-  return { readable, applied: applied.map(({ text, desc, points, key, group, band, category }) => ({ text, desc, points, key, group, band, category })) };
+  return { readable, gradeGroupMode: gradeGroupMode(), applied: applied.map(({ text, desc, points, key, group, band, category }) => ({ text, desc, points, key, group, band, category })) };
 }
 function currentVerdict() {
   const state = rubricState();
@@ -306,11 +321,11 @@ function overlap(comment, ai) {
 }
 function snapshot(reason) {
   if (!ctx.key || !logging()) return;
-  const comment = commentText(), ai = aiText(), rubric = rubricState();
-  const signature = `${ctx.key}\u0000${comment}\u0000${ai.length}\u0000${JSON.stringify(rubric)}`;
+  const comment = commentText(), ai = aiText(), rubric = rubricState(), adjustment = pointAdjustment();
+  const signature = `${ctx.key}\u0000${comment}\u0000${ai.length}\u0000${adjustment}\u0000${JSON.stringify(rubric)}`;
   if (signature === lastSnapshot) return;
   lastSnapshot = signature;
-  send("comment_snapshot", { reason, rubric, commentChars: comment.length, aiChars: ai.length, aiOverlap: overlap(comment, ai), commentText: comment, aiText: ai });
+  send("comment_snapshot", { reason, rubric, pointAdjustment: adjustment, commentChars: comment.length, aiChars: ai.length, aiOverlap: overlap(comment, ai), commentText: comment, aiText: ai });
 }
 
 // ---- Answers and Skip ------------------------------------------------------------------------
@@ -489,7 +504,7 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("focusout", (e) => { if (e.target.closest?.(EDITABLE)) snapshot("blur"); }, true);
 let commentTimer = null;
 document.addEventListener("input", (e) => {
-  if (!e.target.closest?.(EDITABLE) || barHost.contains(e.target) || widgetHost.contains(e.target)) return;
+  if (!(e.target.closest?.(EDITABLE) || e.target.id === "pointAdjustment") || barHost.contains(e.target) || widgetHost.contains(e.target)) return;
   clearTimeout(commentTimer);
   commentTimer = setTimeout(() => snapshot("typing"), 2000);
 }, true);
@@ -930,6 +945,7 @@ function probe() {
     aiResults: aiResultsBlock() ? (aiExpanded() ? "found, expanded" : "found, collapsed") : "not found",
     sections: aiSections().map(({ id, mark, needsReview }) => (needsReview ? `${id}:needs review` : `${id}:${mark || "?"}`)),
     widget: { state: widget.state, match: widget.match, sections: widget.sections.map((s) => s.id), aiBand: widget.aiBand, open: widget.open, opens: widget.opens },
+    gradeGroupMode: gradeGroupMode(), pointAdjustment: pointAdjustment(),
     rubric: rubricItems().map(({ desc, points, key, group, band, category, applied }) => ({ text: desc.slice(0, 80), points, key, group, band, category, applied })),
     commentBoxes: document.querySelectorAll(EDITABLE).length
   };

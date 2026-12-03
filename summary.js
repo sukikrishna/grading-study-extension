@@ -16,7 +16,8 @@ function blankRow(sessionId, key, session) {
     // AI feedback seen and read (widget)
     ai_seen: 0, ai_opens: 0, ai_first_open_ms: "", ai_open_ms: 0, ai_read_ms: 0, ai_scroll_px: 0, ai_results_opened: 0,
     // the grader's verdict and grade (read from the rubric)
-    rubric_verdict: "", tf_band: "", band_agree: "", rubric_items_applied: "", rubric_points: "", rubric_source: "", rubric_actions: 0,
+    rubric_verdict: "", verdict_conflict: 0, tf_band: "", band_count: 0, band_agree: "", point_adjustment: "", grade_group_mode: "",
+    rubric_items_applied: "", rubric_points: "", rubric_source: "", rubric_actions: 0,
     // derived AI use and workflow
     ai_use: "", status: "", skips: 0,
     // grader's added feedback
@@ -36,13 +37,16 @@ const USAGE_KEYS = ["not_seen", "kept", "edited", "seen_only"];
 
 // How the grader used the AI feedback, from what the page recorded rather than a self-report:
 //   not_seen   the widget was never opened on this answer
-//   edited     seen, and the grader disagreed: NOT CONFIRMED applied, a different band than the
-//              AI's, or a comment written
-//   kept       seen, and CONFIRMED applied or the AI's band applied, with no comment
+//   edited     seen, and the grader changed something: NOT CONFIRMED applied, a different band
+//              than the AI's, a point adjustment, or a comment written
+//   kept       seen, and CONFIRMED applied or the AI's band applied, with no comment or adjustment
 //   seen_only  seen, but nothing applied or written (yet)
+// Contradictory rubric states (both verdicts, or several bands) are flagged in verdict_conflict
+// and band_count rather than guessed; band_agree is blank unless exactly one band is applied.
 function deriveAiUse(r) {
   if (!r.ai_seen) return "not_seen";
-  const disagreed = r.rubric_verdict === "ai_error" || r.band_agree === 0 || (r.comment_chars !== "" && r.comment_chars > 0);
+  const adjusted = r.point_adjustment !== "" && Number(r.point_adjustment) !== 0;
+  const disagreed = r.rubric_verdict === "ai_error" || r.band_agree === 0 || adjusted || (r.comment_chars !== "" && r.comment_chars > 0);
   if (disagreed) return "edited";
   if (r.rubric_verdict.startsWith("ai_correct") || r.band_agree === 1) return "kept";
   return "seen_only";
@@ -107,6 +111,8 @@ function summarize(events) {
       case "skip": if (r) r.skips++; break;
       case "comment_snapshot": if (r) {
         r.comment_chars = e.commentChars; r.comment_ai_overlap = e.aiOverlap ?? "";
+        if (e.pointAdjustment !== undefined) r.point_adjustment = e.pointAdjustment;
+        if (e.rubric?.gradeGroupMode) r.grade_group_mode = e.rubric.gradeGroupMode;
         if (e.rubric?.readable) r._dom = e.rubric.applied;
       } break;
       case "comment_paste": if (r) { r.comment_pastes++; if (e.fromAi) r.comment_pastes_from_ai++; } break;
@@ -127,18 +133,24 @@ function summarize(events) {
 
   return [...rows.values()].map((r) => {
     // Prefer the rubric items read from the page; fall back to replaying clicks.
+    let categories = [];
     if (r._dom) {
       r.rubric_source = "page";
-      r.rubric_verdict = strongest(r._dom.map((i) => i.category).filter(Boolean));
+      categories = r._dom.map((i) => i.category).filter(Boolean);
+      r.rubric_verdict = strongest(categories);
       if (!r._dom.length) r.rubric_verdict = "none";
       r.rubric_items_applied = r._dom.map((i) => i.desc ?? i.text).join(" | ");
       r.rubric_points = r._dom.map((i) => i.points).filter(Boolean).join(";");
-      r.tf_band = r._dom.map((i) => i.band).filter(Boolean).join("/");
+      const bands = r._dom.map((i) => i.band).filter(Boolean);
+      r.band_count = bands.length;
+      r.tf_band = bands.join("/");
     } else if (r.rubric_actions) {
       r.rubric_source = "clicks";
-      r.rubric_verdict = strongest(Object.entries(r._toggles).filter(([, on]) => on).map(([c]) => c));
+      categories = Object.entries(r._toggles).filter(([, on]) => on).map(([c]) => c);
+      r.rubric_verdict = strongest(categories);
     } else r.rubric_verdict = "none";
-    r.band_agree = r.ai_band && r.tf_band ? (r.ai_band === r.tf_band ? 1 : 0) : "";
+    r.verdict_conflict = categories.includes("ai_error") && categories.some((c) => c.startsWith("ai_correct")) ? 1 : 0;
+    r.band_agree = r.ai_band && r.band_count === 1 ? (r.ai_band === r.tf_band ? 1 : 0) : "";
     r.ai_section_hover_s = joinMap(r._sectionHover, 1000);
     r.ai_section_clicks = joinMap(r._sectionClicks);
     r.ai_use = deriveAiUse(r);
@@ -254,6 +266,7 @@ function summarizeByQuestion(rows) {
       mean_ai_open_s: mean(graded.map((r) => r.ai_open_s)), mean_ai_read_s: mean(graded.map((r) => r.ai_read_s)),
       ...Object.fromEntries(USAGE_KEYS.map((u) => [`share_ai_${u}`, share(graded, (r) => r.ai_use === u)])),
       share_band_agree: share(graded.filter((r) => r.band_agree !== ""), (r) => r.band_agree === 1),
+      rubric_conflicts: graded.filter((r) => r.verdict_conflict === 1 || r.band_count > 1).length,
       share_rubric_ai_correct: share(graded, (r) => r.rubric_verdict.startsWith("ai_correct")),
       share_rubric_ai_error: share(graded, (r) => r.rubric_verdict === "ai_error"),
       share_rubric_none: share(graded, (r) => r.rubric_verdict === "none"),

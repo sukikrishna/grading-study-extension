@@ -106,7 +106,8 @@ $("probe").addEventListener("click", async () => {
     parts.unshift(`Extension ${chrome.runtime.getManifest().version} · page script ${result.version} · study bar ${result.barShown ? "showing" : "NOT showing"}`,
       result.course ? `Course ${result.course}: ${result.studyCourse ? "study course" : `not a study course (study runs on ${STUDY_COURSE_IDS.join(", ")})`}` : "Not on a course page");
     if (contentError) parts.push(`Last page error (${contentError.at}, ${contentError.where}, v${contentError.version}, ${contentError.page}): ${contentError.message}`);
-    parts.push(`Comment boxes: ${result.commentBoxes}`, `Answer: ${result.key ?? "not a grading page"}`, `Rubric items (${rubric.length}):`, ...rubric);
+    if (result.gradeGroupMode === "many") parts.push("WARNING: the Final Grade group is set to \"Select many\", so two bands can be applied at once. Set it to \"Select one\" in the group's settings (gear icon) before the study.");
+    parts.push(`Comment boxes: ${result.commentBoxes} · point adjustment ${result.pointAdjustment ?? 0} · Final Grade group: ${result.gradeGroupMode || "not found"}`, `Answer: ${result.key ?? "not a grading page"}`, `Rubric items (${rubric.length}):`, ...rubric);
     $("probeResult").textContent = parts.join("\n");
   } catch {
     $("probeResult").textContent = `The study script isn't running in this tab (extension ${chrome.runtime.getManifest().version}). Open a Gradescope course page and reload it (Ctrl+R / Cmd+R), then check again.`;
