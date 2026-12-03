@@ -289,8 +289,14 @@ function expandGradeGroup() {
       // focused element into view (again whenever the tab regains focus), which pushes the widget
       // and the verdict items above the fold. Drop the focus and put the column back at the top.
       const column = query(AI_WIDGET.mount);
-      const settle = () => { if (document.activeElement === button) button.blur(); if (column) column.scrollTop = 0; };
-      for (const ms of [50, 350, 1000]) setTimeout(settle, ms);
+      // Gradescope re-renders the row, so the focused button is a new element: blur by class.
+      const clickedAt = performance.now();
+      const settle = () => {
+        if (lastInput > clickedAt) return; // the grader has started working; leave their scroll alone
+        if (document.activeElement?.matches?.(".rubricItemGroup--key, [aria-label*='rubric item group']")) document.activeElement.blur();
+        if (column) column.scrollTop = 0;
+      };
+      for (const ms of [50, 350, 1000, 2000, 3500]) setTimeout(settle, ms);
     }
     return;
   }
