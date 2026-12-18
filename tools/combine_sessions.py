@@ -2,14 +2,14 @@
 """Combine every grader's session folders into study-wide tables.
 
 Each grading session is saved as Downloads/grading-study/grader-<ID>/<date>_<time>/ with
-visits.csv, answers.csv, questions.csv, events.json and screen-recording.webm. Collect those
+visits.csv, answers.csv, questions.csv and events.json. Collect those
 folders into one directory (keeping the grader-<ID>/<session>/ structure) and run:
 
     python3 tools/combine_sessions.py path/to/grading-study [--out path/to/combined]
 
 Writes to <out> (default: <root>/combined):
-  all_visits.csv     every visit from every session, plus session_folder, video_path and
-                     overall_visit (1st, 2nd, ... visit to that answer across all sessions)
+  all_visits.csv     every visit from every session, plus session_folder and overall_visit
+                     (1st, 2nd, ... visit to that answer across all sessions)
   all_answers.csv    one row per grader x answer (student x question), merged across sessions,
                      so an answer started one day and finished the next is a single row; ai_use is
                      derived (not_seen / kept / edited / seen_only), never self-reported
@@ -52,22 +52,11 @@ def session_folders(root):
     return sorted({p.parent for p in root.rglob("visits.csv") if "combined" not in p.parts})
 
 
-def video_path(root, folder, name):
-    """The session's video: the file named in visits.csv, or the folder's only .webm if it was renamed."""
-    if not name:
-        return ""
-    if (folder / name).exists():
-        return str((folder / name).relative_to(root))
-    videos = list(folder.glob("*.webm"))
-    return str(videos[0].relative_to(root)) if len(videos) == 1 else ""
-
-
 def load_visits(root):
     visits = []
     for folder in session_folders(root):
         for row in read_csv(folder / "visits.csv"):
             row["session_folder"] = str(folder.relative_to(root))
-            row["video_path"] = video_path(root, folder, row.get("video_file"))
             visits.append(row)
     visits.sort(key=lambda v: (v["grader_id"], v["started_at"]))
     # visit_number counts within one session; overall_visit counts across all of a grader's sessions.
@@ -138,7 +127,7 @@ def combine_answers(visits, session_answers):
             "comment_chars": extra.get("comment_chars", ""),
             "comment_ai_overlap": extra.get("comment_ai_overlap", ""),
         })
-    # Give every visit its answer's final AI use, for cut_clips.py.
+    # Give every visit its answer's final AI use.
     final = {(r["grader_id"], r["answer_key"]): r["ai_use"] for r in rows}
     for v in visits:
         v["ai_use"] = final.get((v["grader_id"], v["answer_key"]), "")

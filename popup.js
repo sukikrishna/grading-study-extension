@@ -10,14 +10,8 @@ function clock(ms) {
 }
 function notice(text) { $("notice").textContent = text; }
 
-async function recorderTab() {
-  const contexts = await chrome.runtime.getContexts({ contextTypes: ["TAB"] });
-  return contexts.find((c) => c.documentUrl?.startsWith(chrome.runtime.getURL("recorder.html"))) ?? null;
-}
-
 async function refresh() {
   view = await send("getState");
-  view.recorderOpen = Boolean(await recorderTab());
   render();
 }
 function render() {
@@ -32,9 +26,6 @@ function render() {
   $("current").textContent = view.current ? `${view.current.key} · ${clock(Date.now() - view.current.since)}` : "Not on an answer";
   $("seen").textContent = view.submissionsSeen;
   $("graderShown").textContent = view.graderId;
-  const rec = view.recording;
-  $("recording").textContent = !rec ? "Off" : !view.recorderOpen ? "Interrupted (recorder tab closed)"
-    : rec.paused ? "Paused" : `On since ${new Date(rec.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   $("pause").textContent = view.paused ? "Resume" : "Take a break";
 }
 
@@ -77,7 +68,6 @@ $("startSession").addEventListener("click", async () => {
   const result = await send("startSession", { graderId });
   if (result?.error) return notice(result.error);
 });
-$("openRecorder").addEventListener("click", () => send("openRecorder"));
 $("tutorial").addEventListener("click", () => send("openTutorial"));
 $("pause").addEventListener("click", async () => { await send(view.paused ? "resume" : "pause"); refresh(); });
 $("mark").addEventListener("click", async () => {
@@ -88,7 +78,7 @@ $("mark").addEventListener("click", async () => {
 $("endSession").addEventListener("click", async () => {
   await send("endSession");
   await refresh();
-  notice("Session ended. The recorder tab is saving the video and log files to Downloads/grading-study/.");
+  notice("Session ended. A new tab is saving the log files to Downloads/grading-study/.");
 });
 
 $("probe").addEventListener("click", async () => {

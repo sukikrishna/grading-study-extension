@@ -1,4 +1,4 @@
-// Runs on Gradescope grading pages. Shows the study bar (recording state, per-answer timer, Skip,
+// Runs on Gradescope grading pages. Shows the study bar (logging state, per-answer timer, Skip,
 // Pause, End) and the AI feedback widget, and, while a session is active, records what the study's
 // measures need (see README "Data collected"). An "answer" is one student's submission for one
 // question; each has its own Gradescope URL and is the unit every measure is recorded for.
@@ -19,7 +19,7 @@ const RUBRIC_GROUP_ROW = ".rubricItemGroup";
 const RUBRIC_DESC = ".rubricField-description";
 const RUBRIC_POINTS = ".rubricField-points";
 const RUBRIC_KEY = ".rubricItem--key";
-let status = { active: false, paused: false, recording: false, graderId: "" };
+let status = { active: false, paused: false, graderId: "" };
 let selectors = { ...DEFAULT_SELECTORS };
 let ctx = parseContext();
 let hover = { region: null, section: null };
@@ -715,7 +715,7 @@ widgetRoot.addEventListener("mouseover", (e) => {
 
 // ---- Study bar -------------------------------------------------------------------------------
 // A compact bar pinned to the top of every Gradescope grading page (draggable, like a screen-share
-// bar). Before a session it offers Start; during one it shows recording state, the open answer
+// bar). Before a session it offers Start; during one it shows logging state, the open answer
 // and its timer, Skip, Pause and End. Pausing also covers the page.
 
 const barHost = document.createElement("div");
@@ -735,7 +735,7 @@ bar.innerHTML = `
     .who { color: #9aa0a6; font-variant-numeric: tabular-nums; }
     .rec { display: flex; align-items: center; gap: .4em; white-space: nowrap; }
     .dot { width: .75em; height: .75em; border-radius: 50%; background: #9aa0a6; }
-    .dot.on { background: #f28b82; box-shadow: 0 0 0 .25em rgba(242,139,130,.25); }
+    .dot.on { background: #81c995; box-shadow: 0 0 0 .25em rgba(129,201,149,.25); }
     .entry { display: flex; align-items: baseline; gap: .5em; white-space: nowrap; }
     .q { font-weight: 600; max-width: 16em; overflow: hidden; text-overflow: ellipsis; }
     .clock { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 1.17em; color: #fff; }
@@ -755,11 +755,11 @@ bar.innerHTML = `
     .overlay b { font-size: 22px; }
     .overlay button { justify-self: center; font-size: 15px; padding: 8px 18px; }
     .paused .full { display: none !important; }
-    /* Minimized: only the recording state and Pause. */
-    .min > :not(.keep), .min .rec-text, .min .startrec { display: none !important; }
+    /* Minimized: only the logging state and Pause. */
+    .min > :not(.keep), .min .rec-text { display: none !important; }
     [hidden] { display: none !important; }
   </style>
-  <div class="overlay" hidden><b>Paused</b><div>Grading time and the screen recording are paused,<br>and this page is hidden while you're away.</div><button class="primary resume">Resume grading</button></div>
+  <div class="overlay" hidden><b>Paused</b><div>Grading time and logging are paused,<br>and this page is hidden while you're away.</div><button class="primary resume">Resume grading</button></div>
   <div class="wrap">
     <div class="bar" role="toolbar" aria-label="Grading study">
       <span class="grip keep" title="Drag to move">⋮⋮</span>
@@ -767,14 +767,14 @@ bar.innerHTML = `
       <input data-view="idle" class="code" placeholder="Paste your grader ID" maxlength="64" spellcheck="false" aria-label="Grader ID">
       <button data-view="idle" class="primary go">Start session</button>
       <span data-view="live" class="who full" title=""></span>
-      <span data-view="live" class="rec keep"><span class="dot"></span><span class="rec-text"></span><button class="startrec" hidden>Start recording</button></span>
+      <span data-view="live" class="rec keep"><span class="dot"></span><span class="rec-text"></span></span>
       <span data-view="live" class="sep full"></span>
       <span data-view="live" class="overview">Not grading right now. Open a question to grade; timing starts automatically.</span>
       <span data-view="live" data-answer class="entry"><span class="q"></span><span class="clock" title="Time on this answer">00:00</span><span class="qtotal full" title="Total time on this question"></span></span>
       <span data-view="live" data-answer class="sep full"></span>
       <button data-view="live" data-answer class="skip full" title="Leave this answer for now and come back later">Skip ⏭</button>
       <span data-view="live" class="sep full"></span>
-      <button data-view="live" class="pause keep" title="Pause timer and recording">⏸ Pause</button>
+      <button data-view="live" class="pause keep" title="Pause the timer and logging">⏸ Pause</button>
       <button data-view="live" class="end" title="End the session and save files">■ End</button>
       <span class="tools"><button class="icon size" data-step="-1" title="Make the bar smaller">A−</button><button class="icon size" data-step="1" title="Make the bar larger">A+</button><button class="icon help" title="How this works">?</button></span>
       <button class="icon min-btn keep" title="Minimize">–</button>
@@ -815,7 +815,6 @@ bar.addEventListener("click", async (e) => {
     if (result?.error) showMessage(result.error);
     return;
   }
-  if (button.classList.contains("startrec")) return command("openRecorder");
   if (button.classList.contains("pause")) {
     if (status.paused) return command("resume");
     flushAttention(); snapshot("pause");
@@ -834,7 +833,7 @@ bar.addEventListener("click", async (e) => {
     closeWidget("session_end");
     flushAttention(); snapshot("session_end");
     await command("endSession");
-    showMessage("Session ended. Your recording and logs are being saved to Downloads/grading-study/.");
+    showMessage("Session ended. Your logs are being saved to Downloads/grading-study/.");
   }
 });
 bar.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter" && e.target.classList.contains("code")) $b(".go").click(); });
@@ -878,9 +877,8 @@ function drawBar() {
   }
   $b(".who").textContent = `Grader ${status.graderId.slice(0, 8)}`;
   $b(".who").title = `Grader ID ${status.graderId}`;
-  $b(".dot").classList.toggle("on", status.recording);
-  $b(".rec-text").textContent = status.recording ? "REC" : status.paused ? "Paused" : "Not recording";
-  $b(".startrec").hidden = status.recording || status.paused;
+  $b(".dot").classList.toggle("on", !status.paused);
+  $b(".rec-text").textContent = status.paused ? "Paused" : "Logging";
   const q = questionInfo();
   $b(".q").textContent = q ? `Q${q.number} ${q.title}` : `Question ${ctx.ids.question ?? ""}`;
   $b(".q").title = `Submission ${ctx.ids.submission ?? ""}`;

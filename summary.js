@@ -165,10 +165,7 @@ function summarize(events) {
 // One row per visit: each continuous stretch a grader had one student's answer to one question
 // open, from opening it until moving to another answer or ending the session. An answer that is
 // skipped and revisited, or reopened later, has several visits; answers.csv adds them up.
-// video_start_s / video_end_s locate the visit in the session's screen recording (breaks are
-// already cut out of the video), so clips can be cut without watching the whole recording.
-// `videoFiles` maps recording IDs to the saved video file names.
-function summarizeVisits(events, videoFiles = {}) {
+function summarizeVisits(events) {
   const visits = [];
   const sessions = {};
   const visibleTabs = new Set();
@@ -177,7 +174,6 @@ function summarizeVisits(events, videoFiles = {}) {
   const close = (e, endedBy) => {
     if (!visit) return;
     visit.ended_at = e.ts;
-    if (visit.video_recording_id) visit.video_end_s = e.videoRecordingId === visit.video_recording_id ? e.videoSec : visit._lastVideoSec;
     visit.ended_by ||= endedBy;
     visits.push(visit);
     visit = null;
@@ -190,11 +186,6 @@ function summarizeVisits(events, videoFiles = {}) {
       else if (!idle && visibleTabs.has(visit._tabId)) visit.active_ms += dt;
     }
     lastT = e.t;
-    if (visit && e.videoRecordingId && e.type !== "page_changed") {
-      // A recording that starts mid-visit begins this visit's clip at its first frame.
-      if (!visit.video_recording_id) Object.assign(visit, { video_recording_id: e.videoRecordingId, video_start_s: e.videoSec });
-      if (e.videoRecordingId === visit.video_recording_id) visit._lastVideoSec = e.videoSec;
-    }
     switch (e.type) {
       case "session_started": close(e, "session_restart"); sessions[e.sessionId] = e; idle = false; paused = false; visibleTabs.clear(); break;
       case "session_ended": close(e, "session_end"); break;
@@ -211,8 +202,7 @@ function summarizeVisits(events, videoFiles = {}) {
           grader_id: sessions[e.sessionId]?.graderId ?? "", session_id: e.sessionId,
           question_number: "", question_title: "", question_id: e.ids?.question ?? "", submission_id: e.ids?.submission ?? "",
           answer_key: e.key, visit_number: counts[id], started_at: e.ts, ended_at: "",
-          video_file: "", video_recording_id: e.videoRecordingId ?? "", video_start_s: e.videoSec ?? "", video_end_s: "",
-          active_ms: 0, wall_ms: 0, paused_ms: 0, ai_opened: 0, ai_open_ms: 0, ended_by: "", _tabId: e.tabId, _lastVideoSec: e.videoSec ?? ""
+          active_ms: 0, wall_ms: 0, paused_ms: 0, ai_opened: 0, ai_open_ms: 0, ended_by: "", _tabId: e.tabId
         };
         break;
       }
@@ -224,8 +214,7 @@ function summarizeVisits(events, videoFiles = {}) {
       case "navigate": if (visit && e.key === visit.answer_key && !visit.ended_by) visit.ended_by = `navigate: ${e.control || "link"}`; break;
     }
   }
-  if (visit) visits.push({ ...visit, ended_by: visit.ended_by || "log ended", video_end_s: visit._lastVideoSec });
-  for (const v of visits) v.video_file = videoFiles[v.video_recording_id] ?? "";
+  if (visit) visits.push({ ...visit, ended_by: visit.ended_by || "log ended" });
   // The question title is read once per page; copy it to every visit of the same question.
   const titles = {};
   for (const v of visits) if (v.question_number) titles[v.question_id] = [v.question_number, v.question_title];
@@ -275,24 +264,6 @@ function summarizeByQuestion(rows) {
   }).sort((a, b) => String(a.question_number).localeCompare(String(b.question_number), undefined, { numeric: true }));
 }
 
-// Adds videoRecordingId / videoSec to each event that happened while a screen recording was
-// running, so a coder can jump straight to that moment in the .webm file.
-function annotateVideoOffsets(events) {
-  let rec = null;
-  return events.map((e) => {
-    if (e.type === "recording_started") rec = { id: e.recordingId, start: e.t, pausedMs: 0, pausedAt: null };
-    let out = e;
-    if (rec) {
-      if (e.type === "recording_paused") rec.pausedAt = e.t;
-      if (e.type === "recording_resumed" && rec.pausedAt !== null) { rec.pausedMs += e.t - rec.pausedAt; rec.pausedAt = null; }
-      const at = rec.pausedAt ?? e.t;
-      out = { ...e, videoRecordingId: rec.id, videoSec: Math.round((at - rec.start - rec.pausedMs) / 100) / 10 };
-    }
-    if (e.type === "recording_stopped") rec = null;
-    return out;
-  });
-}
-
 function toCsv(rows) {
   if (!rows.length) return "";
   const header = Object.keys(rows[0]);
@@ -301,24 +272,23 @@ function toCsv(rows) {
 }
 
 // Builds the export files for one session (the current or most recent one by default) and saves
-// them into that session's folder next to its screen recording. Earlier sessions are not repeated.
+// them into that session's folder. Earlier sessions are not repeated.
 async function exportLogs(sessionId = null) {
-  const { studyState, recordings = [] } = await chrome.storage.local.get(["studyState", "recordings"]);
+  const { studyState } = await chrome.storage.local.get("studyState");
   const sid = sessionId ?? studyState?.sessionId;
-  const events = annotateVideoOffsets((studyState?.events ?? []).filter((e) => e.sessionId === sid));
+  const events = (studyState?.events ?? []).filter((e) => e.sessionId === sid);
   if (!events.length) return 0;
   const started = events.find((e) => e.type === "session_started");
   const folder = started?.sessionFolder ?? studyState.sessionFolder ?? `grading-study/grader-${String(studyState.graderId || "unknown").replace(/[^\w-]+/g, "_")}`;
-  const videoFiles = Object.fromEntries(recordings.filter((m) => m.filename).map((m) => [m.id, m.filename.split(/[\\/]/).pop()]));
   const save = async (filename, text, type) => {
     const url = URL.createObjectURL(new Blob([text], { type }));
     await chrome.downloads.download({ url, filename: `${folder}/${filename}`, conflictAction: "overwrite" });
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
   const answers = summarize(events);
-  await save("events.json", JSON.stringify({ schemaVersion: 7, exportedAt: new Date().toISOString(), extensionVersion: chrome.runtime.getManifest().version, events }, null, 2), "application/json");
+  await save("events.json", JSON.stringify({ schemaVersion: 8, exportedAt: new Date().toISOString(), extensionVersion: chrome.runtime.getManifest().version, events }, null, 2), "application/json");
   await save("answers.csv", toCsv(answers), "text/csv");
   await save("questions.csv", toCsv(summarizeByQuestion(answers)), "text/csv");
-  await save("visits.csv", toCsv(summarizeVisits(events, videoFiles)), "text/csv");
+  await save("visits.csv", toCsv(summarizeVisits(events)), "text/csv");
   return events.length;
 }

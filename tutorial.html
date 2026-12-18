@@ -12,7 +12,7 @@
       ol, ul { padding-left: 20px; margin: 6px 0; }
       li { margin: 5px 0; }
       .demo { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 10px; background: #202124; color: #e8eaed; font-size: 12px; margin: 10px 0 6px; }
-      .demo .dot { width: 9px; height: 9px; border-radius: 50%; background: #f28b82; display: inline-block; margin-right: 4px; }
+      .demo .dot { width: 9px; height: 9px; border-radius: 50%; background: #81c995; display: inline-block; margin-right: 4px; }
       .demo .sep { width: 1px; align-self: stretch; background: #5f6368; }
       .demo .clock { font-weight: 700; font-size: 14px; color: #fff; }
       .demo .muted { color: #9aa0a6; }
@@ -37,15 +37,15 @@
     <section class="card">
       <h2>The study bar</h2>
       <div class="demo" aria-hidden="true">
-        <span class="muted">⋮⋮</span><span><span class="dot"></span>REC</span><span class="sep"></span>
+        <span class="muted">⋮⋮</span><span><span class="dot"></span>Logging</span><span class="sep"></span>
         <b>Q3.1 Show reduction</b><span class="clock">02:31</span><span class="muted">question total 1:12:05</span><span class="sep"></span>
         <span class="btn">Skip ⏭</span><span class="sep"></span><span class="btn">⏸ Pause</span><span class="btn end">■ End</span><span class="btn">?</span>
       </div>
       <dl class="legend">
-        <dt>REC</dt><dd>Your screen is being recorded for this session.</dd>
+        <dt>Logging</dt><dd>The session is running and your grading is being timed and logged.</dd>
         <dt>Q3.1 · 02:31</dt><dd>The question you're grading and the time on this student's answer. "Question total" adds up all answers to this question.</dd>
         <dt>Skip ⏭</dt><dd>Leave this answer for now and come back to it later.</dd>
-        <dt>⏸ Pause</dt><dd>Stops the timer and the recording, and hides the page while you're away.</dd>
+        <dt>⏸ Pause</dt><dd>Stops the timer and logging, and hides the page while you're away.</dd>
         <dt>■ End</dt><dd>Ends the session and saves your files.</dd>
         <dt>⋮⋮ and –</dt><dd>Drag the bar anywhere; minimize it to a smaller strip.</dd>
       </dl>
@@ -55,10 +55,9 @@
       <h2>Each session</h2>
       <ol>
         <li>Open any Gradescope grading page. In the study bar, paste your <b>grader ID</b> (from the study team) and click <b>Start session</b>. You only need to paste it the first time; it's remembered after that, and shown on the bar as "Grader 1a2b3c4d".</li>
-        <li>A recorder tab opens. Click <b>Start recording</b>, choose <b>Entire screen</b>, and click <b>Share</b>. You're returned to Gradescope.</li>
         <li>Grade as usual. Timing is automatic: it starts when you open a student's answer to a question and stops when you move on or return to the question list. For every answer: open the <b>AI feedback</b> card if you want it, apply the rubric, add comments, then click <b>Next</b> or <b>Next Ungraded</b>.</li>
         <li>Walking away? Press <b>⏸ Pause</b>, then <b>Resume grading</b> when you're back.</li>
-        <li>Done for now? Press <b>■ End</b> twice. Your files are saved to <b>Downloads/grading-study/</b>. Upload that folder to the study drive.</li>
+        <li>Done for now? Press <b>■ End</b> twice. A tab opens and saves your files to <b>Downloads/grading-study/</b>. Upload that folder to the study drive.</li>
       </ol>
       <p class="rule">Nothing is required from you per answer. Whether you opened the AI feedback, how long it was open, and what you applied in the rubric are recorded automatically.</p>
     </section>
@@ -66,9 +65,8 @@
     <section class="card">
       <h2>Privacy</h2>
       <ul>
-        <li>Recordings and logs stay on your computer until you upload them to the study drive. Nothing is sent anywhere automatically.</li>
-        <li>Close unrelated windows and personal tabs before sharing your screen.</li>
-        <li>Pause whenever you step away. The recording stops, and the student work on screen is hidden.</li>
+        <li>Your logs stay on your computer until you upload them to the study drive. Nothing is sent anywhere automatically.</li>
+        <li>Pause whenever you step away. Logging stops, and the student work on screen is hidden.</li>
       </ul>
       <p class="subtle">You can reopen this page any time with the <b>?</b> button on the study bar. Don't see the bar? Reload the Gradescope tab.</p>
     </section>

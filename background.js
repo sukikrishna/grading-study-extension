@@ -1,5 +1,5 @@
-// Single writer for the event log. Content scripts, the popup and the recorder tab all send
-// messages here so events are appended in one place and in order.
+// Single writer for the event log. Content scripts and the popup send messages here so events
+// are appended in one place and in order.
 importScripts("config.js");
 const IDLE_SECONDS = 120;
 let state = null;
@@ -21,8 +21,7 @@ function persist() {
 function scheduleSave() { saveTimer ??= setTimeout(persist, 1000); }
 function publishStatus() {
   return chrome.storage.local.set({ studyStatus: {
-    active: Boolean(state.sessionActive), paused: Boolean(state.paused),
-    recording: Boolean(state.recording && !state.recording.paused), graderId: state.graderId ?? ""
+    active: Boolean(state.sessionActive), paused: Boolean(state.paused), graderId: state.graderId ?? ""
   } });
 }
 function addEvent(type, data = {}) {
@@ -35,30 +34,18 @@ function sessionFolder(graderId, start) {
   const stamp = `${start.getFullYear()}-${pad(start.getMonth() + 1)}-${pad(start.getDate())}_${pad(start.getHours())}-${pad(start.getMinutes())}-${pad(start.getSeconds())}`;
   return `grading-study/grader-${graderId.replace(/[^\w-]+/g, "_")}/${stamp}`;
 }
-function broadcast(kind) { chrome.runtime.sendMessage({ kind }).catch(() => {}); }
 
-const RECORDER_URL = chrome.runtime.getURL("recorder.html");
-async function recorderTab() {
-  const contexts = await chrome.runtime.getContexts({ contextTypes: ["TAB"] });
-  return contexts.find((c) => c.documentUrl?.startsWith(RECORDER_URL)) ?? null;
-}
-// Opens (or focuses) the pinned recorder tab. `returnTab` is the Gradescope tab to switch back to
-// once sharing starts; `ended` asks a freshly opened recorder to save the session's logs.
-async function openRecorder({ returnTab = null, ended = false, focus = true } = {}) {
-  const existing = await recorderTab();
-  if (existing) {
-    if (focus) { await chrome.tabs.update(existing.tabId, { active: true }); await chrome.windows.update(existing.windowId, { focused: true }); }
-    return;
-  }
-  const params = new URLSearchParams({ ...(returnTab ? { return: returnTab } : {}), ...(ended ? { ended: "1" } : {}) });
-  await chrome.tabs.create({ url: `${RECORDER_URL}?${params}`, pinned: true, active: focus });
+// At End, a small extension page writes the session's log files to Downloads (a service worker
+// cannot create the blob URLs that chrome.downloads needs) and tells the grader what was saved.
+function openSavePage(sessionId) {
+  return chrome.tabs.create({ url: chrome.runtime.getURL(`saved.html?session=${encodeURIComponent(sessionId)}`) });
 }
 
 const handlers = {
   getState: () => ({
     sessionActive: Boolean(state.sessionActive), paused: Boolean(state.paused), graderId: state.graderId ?? "",
     startedAt: state.startedAt ?? null,
-    current: state.current ?? null, submissionsSeen: state.submissionsSeen?.length ?? 0, recording: state.recording ?? null,
+    current: state.current ?? null, submissionsSeen: state.submissionsSeen?.length ?? 0,
     eventCount: state.events.length, sessionFolder: state.sessionFolder ?? null, lastGradescopeTab: state.lastGradescopeTab ?? null
   }),
 
@@ -66,21 +53,19 @@ const handlers = {
 
   seenGradescope: (_msg, sender) => { state.lastGradescopeTab = sender.tab?.id ?? state.lastGradescopeTab; return { ok: true }; },
 
-  async startSession({ graderId }, sender) {
+  async startSession({ graderId }) {
     const error = graderIdError(graderId);
     if (error) return { error };
     graderId = normalizeGraderId(graderId);
     if (state.sessionActive) return { error: "A session is already active." };
     Object.assign(state, {
       sessionActive: true, sessionId: crypto.randomUUID(), graderId, captureText: true,
-      startedAt: new Date().toISOString(), paused: false, current: null, recording: null, submissionsSeen: []
+      startedAt: new Date().toISOString(), paused: false, current: null, submissionsSeen: []
     });
     state.sessionFolder = sessionFolder(graderId, new Date(state.startedAt));
     addEvent("session_started", { graderId, sessionFolder: state.sessionFolder, extensionVersion: chrome.runtime.getManifest().version, userAgent: navigator.userAgent });
     await persist(); await publishStatus();
     await chrome.storage.local.remove(["studyAnswers", "studyEntryMs"]);
-    const fromGradescope = sender.tab && /^https:\/\/([\w-]+\.)?gradescope\.com\//.test(sender.url ?? "");
-    await openRecorder({ returnTab: fromGradescope ? sender.tab.id : state.lastGradescopeTab ?? null });
     return { ok: true };
   },
 
@@ -89,23 +74,21 @@ const handlers = {
     addEvent("session_ended");
     Object.assign(state, { sessionActive: false, paused: false, current: null });
     await persist(); await publishStatus();
-    // The recorder tab stops the video and saves the log files; open one if it was closed.
-    if (await recorderTab()) broadcast("sessionEnded");
-    else await openRecorder({ ended: true, focus: false });
+    await openSavePage(state.sessionId);
     return { ok: true };
   },
 
   async pause() {
     if (!state.sessionActive || state.paused) return { ok: true };
     addEvent("paused"); state.paused = true;
-    await persist(); await publishStatus(); broadcast("paused");
+    await persist(); await publishStatus();
     return { ok: true };
   },
 
   async resume() {
     if (!state.sessionActive || !state.paused) return { ok: true };
     state.paused = false; addEvent("resumed");
-    await persist(); await publishStatus(); broadcast("resumed");
+    await persist(); await publishStatus();
     return { ok: true };
   },
 
@@ -117,9 +100,7 @@ const handlers = {
   },
 
   log({ event }, sender) {
-    // Recording events are always kept so the video timeline can be reconstructed.
-    const isRecording = event.type.startsWith("recording_");
-    if (!isRecording && (!state.sessionActive || state.paused)) return { logged: false };
+    if (!state.sessionActive || state.paused) return { logged: false };
     const tabId = sender.tab?.id ?? null;
     if (event.type === "page_context") {
       state.lastGradescopeTab = tabId;
@@ -128,19 +109,11 @@ const handlers = {
       state.current = key ? { key, tabId, since: Date.now() } : null;
       if (key && !state.submissionsSeen.includes(key)) state.submissionsSeen.push(key);
       addEvent("page_changed", { tabId, key, ids: event.ids, path: event.path });
-    } else {
-      if (event.type === "recording_started") state.recording = { id: event.recordingId, startedAt: Date.now(), paused: false };
-      if (event.type === "recording_paused" && state.recording) state.recording.paused = true;
-      if (event.type === "recording_resumed" && state.recording) state.recording.paused = false;
-      if (event.type === "recording_stopped") state.recording = null;
-      addEvent(event.type, { ...event, tabId });
-      if (isRecording) publishStatus();
-    }
+    } else addEvent(event.type, { ...event, tabId });
     scheduleSave();
     return { logged: true };
   },
 
-  openRecorder: () => openRecorder().then(() => ({ ok: true })),
   openTutorial: () => chrome.tabs.create({ url: chrome.runtime.getURL("tutorial.html") }).then(() => ({ ok: true })),
 
   async clear() {
@@ -161,6 +134,12 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
 
 chrome.runtime.onInstalled.addListener(({ reason }) => {
   if (reason === "install") chrome.tabs.create({ url: chrome.runtime.getURL("tutorial.html") });
+  // Versions before 0.12 recorded the screen. Drop any video pieces and recording list they left
+  // in the browser; videos already saved to Downloads are untouched.
+  if (reason === "update") {
+    indexedDB.deleteDatabase("grading-study-recordings");
+    chrome.storage.local.remove("recordings");
+  }
 });
 
 chrome.idle.setDetectionInterval(IDLE_SECONDS);

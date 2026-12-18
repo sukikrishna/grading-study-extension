@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Grading Study Logger",
-  "version": "0.11.0",
-  "description": "Automatically logs Gradescope grading interactions and records the screen for a grading study.",
+  "version": "0.12.0",
+  "description": "Automatically logs Gradescope grading interactions for a grading study.",
   "minimum_chrome_version": "116",
   "permissions": [
     "storage",

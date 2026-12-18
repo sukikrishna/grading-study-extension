@@ -42,6 +42,3 @@ details[open] summary { margin-bottom: 8px; }
 .region-row button { margin-bottom: 10px; }
 .probe { margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
 body.page { width: auto; max-width: 680px; margin: 0 auto; }
-.recordings { list-style: none; padding: 0; margin: 8px 0 0; }
-.recordings li { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 0; border-top: 1px solid #eee; font-size: 12px; }
-.recordings li span { flex: 1 1 260px; }
