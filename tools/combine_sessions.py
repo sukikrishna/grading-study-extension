@@ -2,10 +2,10 @@
 """Combine every grader's session folders into study-wide tables.
 
 Each grading session is saved as Downloads/grading-study/grader-<ID>/<date>_<time>/ with
-visits.csv, answers.csv, questions.csv and events.json. Collect those
-folders into one directory (keeping the grader-<ID>/<session>/ structure) and run:
+visits.csv, answers.csv, questions.csv, regions.csv, events.json and interactions.csv. Collect
+those folders into one directory (keeping the grader-<ID>/<session>/ structure) and run:
 
-    python3 tools/combine_sessions.py path/to/grading-study [--out path/to/combined]
+    python3 tools/combine_sessions.py path/to/grading-study [--out path/to/combined] [--interactions]
 
 Writes to <out> (default: <root>/combined):
   all_visits.csv     every visit from every session, plus session_folder and overall_visit
@@ -14,6 +14,8 @@ Writes to <out> (default: <root>/combined):
                      so an answer started one day and finished the next is a single row; ai_use is
                      derived (not_seen / kept / edited / seen_only), never self-reported
   all_questions.csv  one row per question across all graders, and one per grader x question
+  all_regions.csv    every session's regions.csv (time and actions per answer x page part)
+  all_interactions.csv  with --interactions: every session's interactions.csv (large)
 """
 import argparse
 import csv
@@ -65,6 +67,18 @@ def load_visits(root):
         seen[(v["grader_id"], v["answer_key"])] += 1
         v["overall_visit"] = seen[(v["grader_id"], v["answer_key"])]
     return visits
+
+
+def load_all(root, name):
+    """Every session's <name> file, each row tagged with its session folder."""
+    rows = []
+    for folder in session_folders(root):
+        path = folder / name
+        if path.exists():
+            for row in read_csv(path):
+                row["session_folder"] = str(folder.relative_to(root))
+                rows.append(row)
+    return rows
 
 
 def load_session_answers(root):
@@ -176,6 +190,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("root", type=Path, help="folder containing grader-<ID>/<session>/ folders")
     parser.add_argument("--out", type=Path, help="output folder (default: <root>/combined)")
+    parser.add_argument("--interactions", action="store_true", help="also merge every interactions.csv")
     args = parser.parse_args()
     out = args.out or args.root / "combined"
 
@@ -186,6 +201,9 @@ def main():
     write_csv(out / "all_visits.csv", visits)
     write_csv(out / "all_answers.csv", answers)
     write_csv(out / "all_questions.csv", combine_questions(answers))
+    write_csv(out / "all_regions.csv", load_all(args.root, "regions.csv"))
+    if args.interactions:
+        write_csv(out / "all_interactions.csv", load_all(args.root, "interactions.csv"))
     print(f"{len(session_folders(args.root))} sessions, {len(visits)} visits, {len(answers)} answers -> {out}")
 
 

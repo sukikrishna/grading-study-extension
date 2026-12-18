@@ -35,6 +35,33 @@ function sessionFolder(graderId, start) {
   return `grading-study/grader-${graderId.replace(/[^\w-]+/g, "_")}/${stamp}`;
 }
 
+// The interaction trace (content.js) is kept apart from the study events, in chunks of up to
+// TRACE_CHUNK entries under "trace:<sessionId>:<n>", so a save rewrites only the newest chunk.
+const TRACE_CHUNK = 2000;
+const traceKey = (sid, n) => `trace:${sid}:${n}`;
+let traceTail = null;
+let traceTimer = null;
+let traceQueue = Promise.resolve();
+async function storedChunk(key) { return (await chrome.storage.local.get(key))[key] ?? null; }
+async function appendTrace(entries) {
+  const sid = state.sessionId;
+  if (traceTail?.sid !== sid) {
+    let n = 0;
+    while (await storedChunk(traceKey(sid, n + 1))) n++;
+    traceTail = { sid, n, entries: (await storedChunk(traceKey(sid, n))) ?? [] };
+  }
+  traceTail.entries.push(...entries);
+  if (traceTail.entries.length >= TRACE_CHUNK) {
+    await writeTrace();
+    traceTail = { sid, n: traceTail.n + 1, entries: [] };
+  } else traceTimer ??= setTimeout(() => { traceQueue = traceQueue.then(writeTrace); }, 2000);
+}
+async function writeTrace() {
+  clearTimeout(traceTimer); traceTimer = null;
+  if (traceTail?.entries.length) await chrome.storage.local.set({ [traceKey(traceTail.sid, traceTail.n)]: traceTail.entries });
+}
+const flushTrace = () => (traceQueue = traceQueue.then(writeTrace).catch(() => {}));
+
 // At End, a small extension page writes the session's log files to Downloads (a service worker
 // cannot create the blob URLs that chrome.downloads needs) and tells the grader what was saved.
 function openSavePage(sessionId) {
@@ -49,7 +76,7 @@ const handlers = {
     eventCount: state.events.length, sessionFolder: state.sessionFolder ?? null, lastGradescopeTab: state.lastGradescopeTab ?? null
   }),
 
-  flush: () => persist().then(() => ({ ok: true })),
+  flush: () => flushTrace().then(persist).then(() => ({ ok: true })),
 
   seenGradescope: (_msg, sender) => { state.lastGradescopeTab = sender.tab?.id ?? state.lastGradescopeTab; return { ok: true }; },
 
@@ -73,6 +100,7 @@ const handlers = {
     if (!state.sessionActive) return { ok: true };
     addEvent("session_ended");
     Object.assign(state, { sessionActive: false, paused: false, current: null });
+    await flushTrace();
     await persist(); await publishStatus();
     await openSavePage(state.sessionId);
     return { ok: true };
@@ -114,12 +142,22 @@ const handlers = {
     return { logged: true };
   },
 
+  trace({ entries }, sender) {
+    if (!state.sessionActive || state.paused || !Array.isArray(entries)) return { logged: false };
+    const tabId = sender.tab?.id ?? null;
+    traceQueue = traceQueue.then(() => appendTrace(entries.map((e) => ({ ...e, tabId })))).catch(() => {});
+    return traceQueue.then(() => ({ logged: true }));
+  },
+
   openTutorial: () => chrome.tabs.create({ url: chrome.runtime.getURL("tutorial.html") }).then(() => ({ ok: true })),
 
   async clear() {
     if (state.sessionActive) return { error: "End the session before clearing logs." };
     state = { sessionActive: false, events: [], graderId: state.graderId };
     await persist();
+    await flushTrace();
+    traceTail = null;
+    await chrome.storage.local.remove(Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith("trace:")));
     await chrome.storage.local.remove(["studyAnswers", "studyEntryMs"]);
     return { ok: true };
   }

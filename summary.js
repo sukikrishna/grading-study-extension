@@ -264,6 +264,85 @@ function summarizeByQuestion(rows) {
   }).sort((a, b) => String(a.question_number).localeCompare(String(b.question_number), undefined, { numeric: true }));
 }
 
+// ---- Interaction trace (backup files) --------------------------------------------------------
+
+async function loadTrace(sessionId) {
+  const out = [];
+  for (let n = 0; ; n++) {
+    const key = `trace:${sessionId}:${n}`;
+    const chunk = (await chrome.storage.local.get(key))[key];
+    if (!chunk) break;
+    out.push(...chunk);
+  }
+  return out;
+}
+const answerIds = (key) => {
+  const m = String(key ?? "").match(/^[qa](\d+|\?)-s(\d+)$/);
+  return m ? { question_id: key.startsWith("q") ? m[1] : "", submission_id: m[2] } : { question_id: "", submission_id: "" };
+};
+const TRACE_COLUMNS = ["t", "type", "key", "path", "tabId", "region", "section", "target", "label", "pressed", "x", "y", "value", "ms"];
+// Study event fields left out of interactions.csv (kept in events.json).
+const BULKY = ["commentText", "aiText", "userAgent"];
+
+// interactions.csv: every traced interaction and every study event of the session, in time order
+// (source = interaction / study). Columns that don't apply are blank; the rest is in `detail`.
+function interactionRows(events, trace) {
+  const started = events.find((e) => e.type === "session_started");
+  const graderId = started?.graderId ?? "", sessionId = started?.sessionId ?? "";
+  const rows = [];
+  for (const e of trace) {
+    const detail = Object.fromEntries(Object.entries(e).filter(([k, v]) => !TRACE_COLUMNS.includes(k) && v !== undefined));
+    rows.push({ t: e.t, source: "interaction", type: e.type, key: e.key, path: e.path, tabId: e.tabId, region: e.region, section: e.section, target: e.target, label: e.label, pressed: e.pressed, x: e.x, y: e.y, value: e.value, ms: e.ms, detail });
+  }
+  for (const e of events) {
+    const skip = ["t", "ts", "graderId", "sessionId", "type", "key", "tabId", ...BULKY];
+    const detail = Object.fromEntries(Object.entries(e).filter(([k, v]) => !skip.includes(k) && v !== undefined));
+    rows.push({ t: e.t, source: "study", type: e.type, key: e.key, path: e.path, tabId: e.tabId, detail });
+  }
+  rows.sort((a, b) => a.t - b.t || (a.source === "study" ? -1 : 1));
+  return rows.map((r) => ({
+    grader_id: graderId, session_id: sessionId, ts: new Date(r.t).toISOString(), source: r.source, type: r.type,
+    answer_key: r.key ?? "", ...answerIds(r.key), page_path: r.path ?? "", tab_id: r.tabId ?? "",
+    region: r.region ?? "", ai_section: r.section ?? "", target: r.target ?? "", label: r.label ?? "", key_pressed: r.pressed ?? "",
+    x: r.x ?? "", y: r.y ?? "", value: r.value ?? "", duration_s: r.ms === undefined ? "" : Math.round(r.ms / 100) / 10,
+    detail: Object.keys(r.detail).length ? JSON.stringify(r.detail) : ""
+  }));
+}
+
+// regions.csv: one row per answer x page part (and AI section): pointer time, clicks, key presses,
+// typing and scrolling there. answer_key is blank for pages that are not an answer (question list).
+function summarizeRegions(events, trace) {
+  const started = events.find((e) => e.type === "session_started");
+  const titles = {};
+  for (const e of events) if (e.type === "question_info" && e.key) titles[e.key] = [e.number, e.title];
+  const rows = new Map();
+  for (const e of trace) {
+    if (!e.region) continue;
+    const id = `${e.key ?? ""}|${e.region}|${e.section ?? ""}`;
+    if (!rows.has(id)) {
+      const [number, title] = titles[e.key] ?? ["", ""];
+      rows.set(id, {
+        grader_id: started?.graderId ?? "", session_id: started?.sessionId ?? "", answer_key: e.key ?? "", ...answerIds(e.key),
+        question_number: number, question_title: title, region: e.region, ai_section: e.section ?? "",
+        pointer_s: 0, pointer_visits: 0, clicks: 0, keys: 0, typed_chars: 0, scroll_px: 0, scrolls: 0, focuses: 0, changes: 0,
+        first_at: new Date(e.t).toISOString(), last_at: ""
+      });
+    }
+    const r = rows.get(id);
+    r.last_at = new Date(e.t).toISOString();
+    switch (e.type) {
+      case "pointer": r.pointer_s += (e.ms ?? 0) / 1000; r.pointer_visits++; break;
+      case "click": case "dblclick": case "contextmenu": r.clicks++; break;
+      case "key": r.keys++; break;
+      case "typing": r.typed_chars += e.chars ?? 0; break;
+      case "scroll": r.scroll_px += e.px ?? 0; r.scrolls++; break;
+      case "focus": r.focuses++; break;
+      case "change": r.changes++; break;
+    }
+  }
+  return [...rows.values()].map((r) => ({ ...r, pointer_s: Math.round(r.pointer_s * 10) / 10 }));
+}
+
 function toCsv(rows) {
   if (!rows.length) return "";
   const header = Object.keys(rows[0]);
@@ -273,6 +352,9 @@ function toCsv(rows) {
 
 // Builds the export files for one session (the current or most recent one by default) and saves
 // them into that session's folder. Earlier sessions are not repeated.
+//   study files:  visits.csv, answers.csv, questions.csv, regions.csv
+//   backup files: events.json (study events, the source of truth for the study files) and
+//                 interactions.csv (every click, key, scroll and pointer move, plus the study events)
 async function exportLogs(sessionId = null) {
   const { studyState } = await chrome.storage.local.get("studyState");
   const sid = sessionId ?? studyState?.sessionId;
@@ -286,9 +368,12 @@ async function exportLogs(sessionId = null) {
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
   const answers = summarize(events);
-  await save("events.json", JSON.stringify({ schemaVersion: 8, exportedAt: new Date().toISOString(), extensionVersion: chrome.runtime.getManifest().version, events }, null, 2), "application/json");
+  await save("events.json", JSON.stringify({ schemaVersion: 9, exportedAt: new Date().toISOString(), extensionVersion: chrome.runtime.getManifest().version, events }, null, 2), "application/json");
   await save("answers.csv", toCsv(answers), "text/csv");
   await save("questions.csv", toCsv(summarizeByQuestion(answers)), "text/csv");
   await save("visits.csv", toCsv(summarizeVisits(events)), "text/csv");
+  const trace = await loadTrace(sid);
+  await save("regions.csv", toCsv(summarizeRegions(events, trace)), "text/csv");
+  await save("interactions.csv", toCsv(interactionRows(events, trace)), "text/csv");
   return events.length;
 }

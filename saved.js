@@ -10,7 +10,7 @@ async function save() {
   const started = studyState?.events?.find((e) => e.type === "session_started" && e.sessionId === sessionId);
   const folder = started?.sessionFolder ?? "grading-study";
   notice(count
-    ? `Session saved to Downloads/${folder}/: ${count} logged events and the visit, answer and question summaries. Upload that folder to the study drive. You can close this tab.`
+    ? `Session saved to Downloads/${folder}/: ${count} logged study events, the visit, answer, question and page-region summaries, and the full interaction log. Upload that folder to the study drive. You can close this tab.`
     : "No events were logged in this session, so there was nothing to save. You can close this tab.");
   document.getElementById("again").hidden = !count;
 }

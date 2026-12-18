@@ -4,13 +4,16 @@ A Chrome extension for collecting data in the **human + AI grading study**. The 
 
 - records how long each answer takes, with a pause for stepping away;
 - shows the AI feedback for the question being graded in a collapsed widget, and records whether it was opened and for how long (no self-report);
-- reads the TF's rubric verdict on the AI, the Final Grade band they applied, and their comment.
+- reads the TF's rubric verdict on the AI, the Final Grade band they applied, and their comment;
+- keeps a detailed backup log of every click, key press, scroll and pointer move, tagged with the part of the page it happened in, so a grader's path through the page can be replayed later.
 
 It does not record the screen; every measure comes from the page itself.
 
 > **v0.11** replaced the Kept / Edited / Didn't-use buttons and the Next-blocking with the AI feedback widget. Gradescope's own *Autograder Results* block is hidden on study-course pages. See §2 "The AI feedback widget" and the `ai_*`, `tf_band` and `band_agree` columns in §4.
 >
-> **v0.12** removes screen recording. A session now saves only the log files (`visits.csv`, `answers.csv`, `questions.csv`, `events.json`).
+> **v0.12** removes screen recording. A session now saves only log files.
+>
+> **v0.13** adds the interaction log (`interactions.csv`) and per-page-part summaries (`regions.csv`); see §4.
 
 Grading itself works the same as without the extension.
 
@@ -145,7 +148,7 @@ The two-minute tutorial opens in a new tab.
    - **A− / A+**;
    - minimize **–** and restore **⤢**.
 4. Press **■ End** twice. A tab opens, saves the files and says where they are.
-5. Open `Downloads/grading-study/grader-00000000-0000-4000-8000-000000000001/`. There's one folder per session containing `visits.csv`, `answers.csv`, `questions.csv` and `events.json`.
+5. Open `Downloads/grading-study/grader-00000000-0000-4000-8000-000000000001/`. There's one folder per session containing `visits.csv`, `answers.csv`, `questions.csv`, `regions.csv`, `events.json` and `interactions.csv`.
 6. Optional: run the analysis script on your test data (§5):
 
    ```bash
@@ -209,7 +212,8 @@ For trying the extension out, use the test ID `00000000-0000-4000-8000-000000000
    If a rubric item shows **state unreadable**, verdicts fall back to replaying clicks. That fallback is correct for first-time grading but not for reopened answers. Send a page sample, and `appliedState()` in `content.js` can be adapted. If a rubric item has **no verdict category**, adjust `RUBRIC_VERDICTS` in `config.js`.
 3. Set the **Final Grade** rubric group to **Select one** (gear icon on the group) so a grader cannot leave two bands applied; **Check current page** warns if it is still "Select many". Consider making CONFIRMED / NOT CONFIRMED a select-one group as well.
 4. Fill `AI_SECTION_MAP` in `config.js` for the assignment (or ask the autograder to name sections with the Gradescope question number) and confirm the match with **Check current page**.
-5. Grade 5–10 mock submissions. Then compare `answers.csv` against your own notes for timing, rubric verdicts, bands and widget opens.
+5. Set the **Student submission** region: extension menu → **Calibrate page regions** → **Pick**, then click the area showing the student's work. Without it, time and clicks on the student's work count as `page` in `regions.csv` and `interactions.csv`. (Pointer time inside Chrome's PDF viewer itself is not visible to the extension; see §8.)
+6. Grade 5–10 mock submissions. Then compare `answers.csv` against your own notes for timing, rubric verdicts, bands and widget opens.
 
 ---
 
@@ -232,12 +236,14 @@ When a grader presses **■ End**, everything from that session is saved togethe
 Downloads/grading-study/
 └── grader-3f2a9c1e-7b4d-4e8a-9c21-5d6e7f8a9b0c/
     ├── 2026-11-04_14-02-11/        ← Monday's session
-    │   ├── visits.csv
-    │   ├── answers.csv
-    │   ├── questions.csv
-    │   └── events.json
+    │   ├── visits.csv             ┐
+    │   ├── answers.csv            │ study files: what the analysis uses
+    │   ├── questions.csv          │
+    │   ├── regions.csv            ┘
+    │   ├── events.json            ┐ backup files: everything, for
+    │   └── interactions.csv       ┘ replaying or re-deriving later
     └── 2026-11-05_09-30-48/        ← Tuesday's session
-        └── … same four files
+        └── … same six files
 ```
 
 | File | Contents |
@@ -245,7 +251,9 @@ Downloads/grading-study/
 | `visits.csv` | **One row per visit**: each continuous stretch one student × question was open. It has the clock start and end (`started_at`, `ended_at`), `active_s`, `wall_s`, `paused_s`, whether and how long the AI feedback was open during the visit (`ai_opened`, `ai_open_s`), and how it ended (`navigate: Next Ungraded`, `skip`, `session_end`, …). |
 | `answers.csv` | **One row per student × question** in this session, with every measure below |
 | `questions.csv` | **One row per question** in this session: answers opened, graded, skipped and unfinished; total active time and wall time; mean and median time per answer; share with the AI feedback opened, mean open and read time; derived AI-use shares; band agreement; rubric verdict shares |
-| `events.json` | Every raw event of this session with a timestamp. This is the source of truth; the CSVs are recomputed from it by `summary.js`. |
+| `regions.csv` | **One row per student × question × page part**: how long the pointer was over that part (`pointer_s`, `pointer_visits`), and the clicks, key presses, typed characters, scrolling, focuses and value changes there. AI feedback rows are split per AI section (`ai_section`). Rows with a blank `answer_key` are pages that aren't an answer, such as the question list. |
+| `events.json` | *Backup.* Every study event of this session with a timestamp. This is the source of truth for the study files; they are recomputed from it by `summary.js`. |
+| `interactions.csv` | *Backup.* **One row per interaction**, in time order: every click, key press, typing burst, scroll, focus, value change, page change, window focus change, and each stretch the pointer spent over one page part, with the study events merged in (`source` = `interaction` / `study`). Use it to replay how a grader moved through the page. |
 
 **Coming back another day starts a new session and a new folder.** Earlier folders are never changed, and each folder holds only its own session. An answer that was skipped on Monday and finished on Tuesday has a visit in each folder. `tools/combine_sessions.py` (§5) merges them into one row.
 
@@ -279,6 +287,27 @@ Downloads/grading-study/
 
 The full comment text and AI text are kept in the `comment_snapshot` events of the events file, for the LLM-as-judge analysis.
 
+### Page parts (`region`) and `interactions.csv`
+
+Every interaction is tagged with the part of the Gradescope page it happened in:
+
+| `region` | Part of the page |
+|---|---|
+| `ai_widget` | The AI feedback card's header (the Show / Hide toggle) |
+| `ai_panel` | The open AI feedback, with `ai_section` set to the section under the pointer |
+| `rubric` | The rubric column (rubric items, groups, point adjustment) |
+| `comment` | The comment box |
+| `submission` | The student's work (needs the calibrated selector, §3 "Before the pilot") |
+| `navigation` | Next / Previous / Next Ungraded and links to another answer or question |
+| `study_bar` | The study bar |
+| `page` | Anything else |
+
+`interactions.csv` columns: `grader_id`, `session_id`, `ts`, `source`, `type`, `answer_key`, `question_id`, `submission_id`, `page_path`, `tab_id`, `region`, `ai_section`, `target` (the element and two ancestors, e.g. `div.rubricItem > button.rubricItem--key`), `label` (the button or link text, up to 80 characters), `key_pressed`, `x`, `y` (click position in the window), `value`, `duration_s` (pointer stretches), and `detail` (any other fields, as JSON).
+
+Interaction types: `click` / `dblclick` / `contextmenu` · `key` (shortcuts and keys outside text fields) · `typing` (a burst of typing in a field: characters and deletions, never the text) · `scroll` (one per burst: start, end, pixels) · `focus` (a text field or dropdown) · `change` (dropdown choice, checkbox, point adjustment; other input values are not logged) · `pointer` (time over one page part before moving to another; idle time excluded) · `page` · `visibility` · `window_blur` / `window_focus`.
+
+Labels of controls inside the student's work are not logged.
+
 ### Event types (events.json)
 
 `session_started` / `session_ended` / `paused` / `resumed` · `page_changed` (answer opened) · `question_info` · `visibility` · `idle_state` · `ai_feedback_present` (sections + marks) · `ai_widget_ready` / `ai_widget_opened` / `ai_widget_closed` / `ai_widget_fallback` · `ai_results_toggle` (fallback) · `rubric_action` (click or key, with the item's text, band and group) · `skip` · `navigate` (Next / Previous / answer links) · `comment_snapshot` (applied rubric items, comment text, AI text, overlap) · `comment_paste` · `attention` (15-second aggregates) · `ai_interaction` (section click / copy) · `marker`
@@ -293,12 +322,13 @@ Collect every grader's `grading-study/` folders into one place, keeping the `gra
 python3 tools/combine_sessions.py path/to/grading-study
 ```
 
-Writes `path/to/grading-study/combined/`:
+Writes `path/to/grading-study/combined/` (add `--interactions` to also merge every `interactions.csv` into `all_interactions.csv`):
 
 | File | Contents |
 |---|---|
 | `all_visits.csv` | Every visit from every session and grader, with `session_folder` and `overall_visit` (1st, 2nd, … visit to that answer across all sessions) |
 | `all_answers.csv` | One row per grader × student × question, **merged across sessions**: number of sessions and visits, first start and last end time, total `active_s` / `wall_s` / `paused_s`, derived AI use, whether the AI feedback was ever opened, bands and agreement, status, rubric verdict |
+| `all_regions.csv` | Every session's `regions.csv`, with `session_folder` |
 | `all_questions.csv` | One row per question across all graders (`scope = all graders`) and one per grader × question: answers, answered / skipped / missing, total, mean and median active time, AI-use and rubric shares |
 
 ## 6. Configuration (`config.js`)
@@ -320,6 +350,7 @@ The idle threshold (120 s) is `IDLE_SECONDS` in `background.js` and `ATTENTION_I
 ## 7. Privacy, IRB and deployment
 
 - Comment and AI text contain student work. These are FERPA-protected education records. The consent forms (TFs, and students per the protocol) should name comment-text capture. The protocol should state where files are uploaded, who can view them, and how long they are kept.
+- The interaction log stores button and link labels (up to 80 characters) and click positions, but no typed text, no input values other than dropdown choices and the point adjustment, and no text from the student's work.
 - Graders are identified only by their grader ID, and answers only by Gradescope IDs, never by names. Keep the grader ID → name key separate from the data.
 - Everything stays on the grader's computer until they upload it. Automatic upload to approved storage (for example Harvard OneDrive or a research server) would need HUIT/IRB approval and is not built yet.
 - For more than a few graders, distribute through Harvard-managed Chrome policy or an unlisted Chrome Web Store listing rather than Developer mode.
@@ -327,6 +358,7 @@ The idle threshold (120 s) is `IDLE_SECONDS` in `background.js` and `ATTENTION_I
 ## 8. Known limits
 
 - Tested end to end in Chromium against a mock page modeled on the real Gradescope screens. Run the pilot steps in §3 on the live site first.
+- Clicks, scrolls and pointer movement inside Chrome's PDF viewer (the student's PDF) do not reach the page, so they are not in `interactions.csv`. The time is still counted as active time on the answer while the viewer has focus.
 - Rubric applied/not-applied state is read from the page's accessibility attributes or classes. Confirm it with **Check current page**.
 - Chrome only, `gradescope.com` only, and only the courses in `STUDY_COURSE_IDS`.
 
@@ -337,10 +369,10 @@ The idle threshold (120 s) is `IDLE_SECONDS` in `background.js` and `ATTENTION_I
 | `manifest.json` | Extension manifest (Chrome MV3) |
 | `config.js` | Study-specific settings (§6) |
 | `early.js` / `hide-ai.css` | At `document_start`: hide Gradescope's Autograder Results block on study-course pages |
-| `content.js` | Runs on Gradescope: the study bar, the AI feedback widget, page reading, logging, calibration |
+| `content.js` | Runs on Gradescope: the study bar, the AI feedback widget, page reading, logging, the interaction trace, calibration |
 | `background.js` | Single writer for the event log; session state; idle detection; opens the save page at End |
 | `saved.html` / `saved.js` | Opens at **■ End** and saves the session's log files to Downloads |
-| `summary.js` | Builds `visits.csv`, `answers.csv`, `questions.csv` from the events, and saves the session's files |
+| `summary.js` | Builds `visits.csv`, `answers.csv`, `questions.csv`, `regions.csv` and `interactions.csv` from the events and the trace, and saves the session's files |
 | `tools/combine_sessions.py` | Merges all graders' session folders into study-wide tables |
 | `tutorial.html` | Two-minute guide for graders; opens on install and from the bar's **?** |
 | `popup.html` / `popup.js` / `popup.css` | Toolbar menu: session controls, tutorial link, calibration, manual export |

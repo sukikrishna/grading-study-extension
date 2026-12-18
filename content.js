@@ -402,16 +402,19 @@ function announce() {
   command("seenGradescope");
   send("visibility", { visible: true });
   send("page_context", { ids: ctx.ids, path: ctx.path });
+  trace("page");
   enterEntry();
 }
 function checkUrl() {
   if (location.pathname === ctx.path) return;
+  setHover({ region: null, section: null }); endTyping();
   closeWidget("navigate");
   flushAttention();
   const next = parseContext();
   // Leaving the study course within the page: close the open answer before logging goes quiet.
   if (logging() && !isStudyCourse(next.ids.course)) send("page_context", { key: null, ids: next.ids, path: next.path });
   ctx = next; lastSnapshot = ""; cache = {};
+  trace("page");
   if (document.visibilityState === "visible") { send("page_context", { ids: ctx.ids, path: ctx.path }); enterEntry(); }
   renderBar();
   ensureWidget();
@@ -453,18 +456,25 @@ function tick() {
 setInterval(checkUrl, 500);
 addEventListener("popstate", checkUrl);
 
-const markInput = () => { lastInput = performance.now(); };
+const markInput = () => {
+  const now = performance.now();
+  if (now - lastInput > ATTENTION_IDLE_MS) endPointer(); // back from idle: the idle stretch is not pointer time
+  lastInput = now;
+};
 for (const type of ["mousemove", "keydown", "wheel", "pointerdown"]) addEventListener(type, markInput, { capture: true, passive: true });
 addEventListener("scroll", () => { attention.scrollPx += Math.abs(scrollY - lastScrollY); lastScrollY = scrollY; markInput(); }, { passive: true });
 document.addEventListener("scroll", (e) => { if (e.target !== document) markInput(); }, { capture: true, passive: true });
 
 document.addEventListener("visibilitychange", () => {
+  trace("visibility", null, { visible: document.visibilityState === "visible" });
   if (document.visibilityState === "hidden") {
+    setHover({ region: null, section: null }); flushTrace();
     flushAttention(); snapshot("hidden"); send("visibility", { visible: false });
     chrome.storage.local.set({ studyEntryMs: entryMs }).catch(() => {});
   } else announce();
 });
 addEventListener("pagehide", () => {
+  setHover({ region: null, section: null }); endTyping(); flushTrace();
   closeWidget("pagehide");
   flushAttention(); snapshot("pagehide"); send("visibility", { visible: false });
   chrome.storage.local.set({ studyEntryMs: entryMs }).catch(() => {});
@@ -473,9 +483,9 @@ addEventListener("pagehide", () => {
 document.addEventListener("mouseover", (e) => {
   const target = targetOf(e);
   const region = regionOf(target);
-  hover = { region, section: region === "ai_panel" ? sectionOf(target) : null };
+  setHover({ region: traceRegion(target), section: region === "ai_panel" ? sectionOf(target) : null });
 }, true);
-document.addEventListener("mouseout", (e) => { if (!e.relatedTarget) hover = { region: null, section: null }; }, true);
+document.addEventListener("mouseout", (e) => { if (!e.relatedTarget) setHover({ region: null, section: null }); }, true);
 
 const controlText = (el) => (el.getAttribute("aria-label") || el.innerText || el.getAttribute("title") || "").trim().replace(/\s+/g, " ");
 // A link that would open a different answer or question (question dropdown, submission list, etc.).
@@ -548,6 +558,153 @@ document.addEventListener("paste", (e) => {
   const pasted = normalize(text);
   send("comment_paste", { chars: text.length, fromAi: pasted.length >= 8 && normalize(aiText()).includes(pasted) });
 }, true);
+
+// ---- Interaction trace -----------------------------------------------------------------------
+// A detailed backup log, separate from the study events above: every click, key press, typing
+// burst, scroll, focus and value change, and each stretch the pointer spent over one part of the
+// page, each tagged with the page part (region) and the element. Saved as interactions.csv (with
+// the study events merged in) and summarized per answer and region in regions.csv, so a grader's
+// path through the page can be replayed later. Typed text and input values are not traced (the
+// comment text is in the comment_snapshot events); text from the student's work is never logged.
+let traceBuf = [];
+function trace(type, node = null, data = {}) {
+  if (!logging() || picking) return;
+  traceBuf.push({ t: Date.now(), type, key: ctx.key, path: ctx.path, ...(node ? describe(node) : {}), ...data });
+  if (traceBuf.length >= 100) flushTrace();
+}
+function flushTrace() {
+  if (!traceBuf.length) return;
+  const entries = traceBuf;
+  traceBuf = [];
+  try { chrome.runtime.sendMessage({ kind: "trace", entries }).catch(() => {}); } catch { /* extension reloaded */ }
+}
+setInterval(flushTrace, 5000);
+
+const CONTROL = "button, a, [role='button'], [role='menuitem'], [role='option'], [role='tab'], [role='checkbox'], [role='radio'], summary, select, input, label";
+// The part of the page an element is in: study_bar, ai_widget (the widget's header), ai_panel (its
+// open body), navigation (Next / Previous / links to another answer or question), comment,
+// rubric, submission (needs a calibrated selector) or page.
+function traceRegion(node) {
+  const el = node instanceof Element ? node : node?.parentElement;
+  if (!el) return null;
+  const root = el.getRootNode?.();
+  if (root === bar) return "study_bar";
+  if (root === widgetRoot) return widget.open && widget.body?.contains(el) ? "ai_panel" : "ai_widget";
+  const control = el.closest?.(CONTROL);
+  if (control && (NAV_TEXT.test(controlText(control)) || leadsElsewhere(control))) return "navigation";
+  return regionOf(el);
+}
+// A short, mostly stable description of an element and its two nearest ancestors.
+function shortPath(el) {
+  const parts = [];
+  for (let node = el, i = 0; node instanceof Element && i < 3; node = node.parentElement, i++) {
+    let part = node.tagName.toLowerCase();
+    if (stableId(node.id)) part += `#${node.id}`;
+    part += [...node.classList].filter((c) => !/\d{3,}|^(is-|active|hover|focus|selected)/.test(c)).slice(0, 2).map((c) => `.${c}`).join("");
+    const role = node.getAttribute("role");
+    if (role) part += `[role=${role}]`;
+    parts.unshift(part);
+    if (stableId(node.id)) break;
+  }
+  return parts.join(" > ").slice(0, 200);
+}
+function describe(node) {
+  const el = node instanceof Element ? node : node?.parentElement;
+  if (!el) return {};
+  const region = traceRegion(el);
+  const control = el.closest?.(CONTROL) ?? el.closest?.(RUBRIC_ITEM); // a rubric item is labeled by its whole text
+  const label = !control || region === "submission" ? null
+    : (control.matches("input, select") ? control.getAttribute("aria-label") || control.getAttribute("placeholder") || control.name || control.type
+      : control.matches(RUBRIC_ITEM) ? control.innerText.trim().replace(/\s+/g, " ") : controlText(control)).slice(0, 80) || null;
+  return { region, section: region === "ai_panel" ? sectionOf(el) : null, target: shortPath(control ?? el), label };
+}
+
+// Pointer stretches: one "pointer" row each time the pointer moves to another region (or AI
+// section), with the time it spent there. Idle time (no input for 2 minutes) is not counted.
+let pointerStart = performance.now();
+function endPointer() {
+  const end = Math.min(performance.now(), lastInput + ATTENTION_IDLE_MS);
+  const ms = end - pointerStart;
+  if (hover.region && ms >= 100) trace("pointer", null, { region: hover.region, section: hover.section, ms: Math.round(ms) });
+  pointerStart = performance.now();
+}
+function setHover(next) {
+  if (next.region === hover.region && next.section === hover.section) return;
+  endPointer();
+  hover = next;
+}
+
+for (const type of ["click", "dblclick", "contextmenu"]) {
+  addEventListener(type, (e) => {
+    if (!e.isTrusted) return;
+    endTyping();
+    trace(type, targetOf(e), { x: Math.round(e.clientX), y: Math.round(e.clientY) });
+    flushTrace(); // a click may leave the page
+  }, true);
+}
+
+// Typing in a field is logged as bursts (characters and deletions), never the keys themselves.
+let typing = null;
+function endTyping() {
+  if (!typing) return;
+  clearTimeout(typing.timer);
+  trace("typing", typing.el, { chars: typing.chars, deletes: typing.deletes });
+  typing = null;
+}
+addEventListener("keydown", (e) => {
+  if (!e.isTrusted || ["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(e.key)) return;
+  const el = targetOf(e);
+  const field = el.closest?.(`${EDITABLE}, input, select`);
+  const combo = e.ctrlKey || e.metaKey || e.altKey;
+  if (field && !combo && (e.key.length === 1 || e.key === "Backspace" || e.key === "Delete")) {
+    if (typing && typing.el !== field) endTyping();
+    typing ??= { el: field, chars: 0, deletes: 0 };
+    if (e.key.length === 1) typing.chars++; else typing.deletes++;
+    clearTimeout(typing.timer);
+    typing.timer = setTimeout(endTyping, 2000);
+    return;
+  }
+  endTyping();
+  const name = `${e.ctrlKey ? "Ctrl+" : ""}${e.metaKey ? "Meta+" : ""}${e.altKey ? "Alt+" : ""}${e.shiftKey && e.key.length > 1 ? "Shift+" : ""}${e.key === " " ? "Space" : e.key}`;
+  trace("key", el, { pressed: name, inField: Boolean(field) });
+}, true);
+
+// Scrolls are logged once per burst (when scrolling stops), with start and end position.
+// The window's start position is known; an element's is known from its second scroll event on
+// (the first burst on an element may miss its first step, and then has no `from`).
+const scrollPos = new WeakMap([[window, scrollY]]), scrollBursts = new Map();
+function traceScroll(target, el, pos) {
+  if (!logging()) return;
+  const prev = scrollPos.get(target);
+  scrollPos.set(target, pos);
+  let burst = scrollBursts.get(target);
+  if (!burst) { burst = { from: prev ?? null, to: pos, px: 0 }; scrollBursts.set(target, burst); }
+  burst.px += Math.abs(pos - (prev ?? pos)); burst.to = pos;
+  clearTimeout(burst.timer);
+  burst.timer = setTimeout(() => {
+    scrollBursts.delete(target);
+    trace("scroll", el, { from: burst.from === null ? null : Math.round(burst.from), to: Math.round(burst.to), px: Math.round(burst.px) });
+  }, 500);
+}
+addEventListener("scroll", () => traceScroll(window, document.documentElement, scrollY), { passive: true });
+document.addEventListener("scroll", (e) => { if (e.target instanceof Element) traceScroll(e.target, e.target, e.target.scrollTop); }, { capture: true, passive: true });
+
+document.addEventListener("focusin", (e) => {
+  const el = targetOf(e);
+  if (el.closest?.(`${EDITABLE}, input, select`)) trace("focus", el);
+}, true);
+// Value changes of choices (dropdowns, checkboxes, radios) and the point adjustment; other inputs
+// are logged without their value.
+document.addEventListener("change", (e) => {
+  const el = targetOf(e);
+  let value = null;
+  if (el instanceof HTMLSelectElement) value = el.selectedOptions[0]?.textContent.trim().slice(0, 80) ?? null;
+  else if (el.type === "checkbox" || el.type === "radio") value = el.checked;
+  else if (el.id === "pointAdjustment") value = el.value;
+  trace("change", el, { value });
+}, true);
+addEventListener("blur", (e) => { if (e.target === window) { endTyping(); trace("window_blur"); } });
+addEventListener("focus", (e) => { if (e.target === window) trace("window_focus"); });
 
 // ---- AI feedback widget ----------------------------------------------------------------------
 // A collapsed card at the top of the rubric column. Closed, it shows only "AI feedback for Q3.1";
@@ -702,6 +859,7 @@ widgetRoot.addEventListener("click", (e) => {
 });
 widgetRoot.addEventListener("scroll", (e) => {
   if (e.target !== widget.body) return;
+  traceScroll(widget.body, widget.body, e.target.scrollTop);
   attention.aiScrollPx += Math.abs(e.target.scrollTop - (widget.lastScrollTop ?? 0));
   widget.lastScrollTop = e.target.scrollTop;
   markInput();
@@ -710,7 +868,7 @@ widgetRoot.addEventListener("keydown", (e) => { if (e.key === "Escape" && widget
 // Pointer position inside the widget, set here because the page-level listener only sees the host.
 widgetRoot.addEventListener("mouseover", (e) => {
   const inBody = Boolean(widget.open && widget.body?.contains(e.target));
-  hover = { region: inBody ? "ai_panel" : "page", section: inBody ? e.target.closest?.("[data-section]")?.dataset.section ?? null : null };
+  setHover({ region: inBody ? "ai_panel" : "ai_widget", section: inBody ? e.target.closest?.("[data-section]")?.dataset.section ?? null : null });
 });
 
 // ---- Study bar -------------------------------------------------------------------------------
@@ -817,6 +975,7 @@ bar.addEventListener("click", async (e) => {
   }
   if (button.classList.contains("pause")) {
     if (status.paused) return command("resume");
+    setHover({ region: null, section: null }); endTyping(); flushTrace();
     flushAttention(); snapshot("pause");
     return command("pause");
   }
@@ -831,6 +990,7 @@ bar.addEventListener("click", async (e) => {
     }
     endArmed = false;
     closeWidget("session_end");
+    setHover({ region: null, section: null }); endTyping(); flushTrace();
     flushAttention(); snapshot("session_end");
     await command("endSession");
     showMessage("Session ended. Your logs are being saved to Downloads/grading-study/.");
